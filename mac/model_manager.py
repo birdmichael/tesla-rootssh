@@ -55,12 +55,18 @@ def q(s):
     return shlex.quote(str(s))
 
 
-def _ssh_input(cmd, data, timeout=240):
+def _ssh_input(cmd, data, timeout=240, *, host_file=None):
     """Run ssh and feed binary stdin; used for scp-less package upload."""
+    if host_file is None:
+        trust = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=" + mcu_mod.KNOWN_HOSTS]
+    else:
+        # The read-only probe records the peer. The subsequent upload must match it.
+        trust = ["-F", "none", "-o", "StrictHostKeyChecking=" + ("yes" if data else "accept-new"),
+                 "-o", 'UserKnownHostsFile="' + host_file.as_posix() + '"',
+                 "-o", "GlobalKnownHostsFile=" + mcu_mod.KNOWN_HOSTS,
+                 "-o", "UpdateHostKeys=no", "-o", "ControlPath=none"]
     args = [
-        mcu_mod._ssh_exe(), "-i", mcu_mod.SSH_KEY, "-p", mcu_mod.SSH_PORT,
-        "-o", "StrictHostKeyChecking=no",
-        "-o", "UserKnownHostsFile=" + mcu_mod.KNOWN_HOSTS,
+        mcu_mod._ssh_exe(), *trust, "-i", mcu_mod.SSH_KEY, "-p", mcu_mod.SSH_PORT,
         "-o", "ConnectTimeout=8", "-o", "BatchMode=yes",
         mcu_mod.TARGET, cmd,
     ]

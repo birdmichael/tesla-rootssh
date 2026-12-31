@@ -16,6 +16,6 @@
   </PropertyGroup>
   <ItemGroup>
     <None Include="catalog.tsv" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="scripts\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="scripts\**\*" Exclude="scripts\**\identity.pk8;scripts\**\certificate.p7b" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

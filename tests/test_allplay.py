@@ -73,6 +73,19 @@ class PackageTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     ap.latest()
 
+    def test_identity_upload_requires_probed_ssh_host(self):
+        path = self.cache.parent / "known hosts"
+        response = subprocess.CompletedProcess([], 0, b"", b"")
+        with mock.patch.object(subprocess, "run", return_value=response) as invoke:
+            for data, policy in ((b"", "accept-new"), (b"test input", "yes")):
+                ap.model_manager._ssh_input("test", data, host_file=path)
+                args = invoke.call_args.args[0]
+                self.assertIn("StrictHostKeyChecking=" + policy, args)
+                self.assertNotIn("StrictHostKeyChecking=no", args)
+                self.assertIn('UserKnownHostsFile="' + path.as_posix() + '"', args)
+                self.assertNotIn("test input", " ".join(args))
+                self.assertEqual(invoke.call_args.kwargs["input"], data)
+
     def test_release_download_does_not_require_vehicle_or_cli(self):
         item, data = package()
         with mock.patch.object(ap, "latest", return_value=item), \
@@ -134,6 +147,9 @@ class PackageTests(unittest.TestCase):
             view = (ROOT / name).read_text()
             self.assertIn("下载并校验", view)
             self.assertIn('"verify"', view)
+            self.assertIn("MFi 身份文件", view)
+            self.assertIn("清除选择", view)
+            self.assertIn("--mfi-dir", view)
 
 
 @unittest.skipUnless(Path("/bin/sh").is_file() and shutil.which("sha256sum"), "requires sh and sha256sum")
@@ -165,7 +181,11 @@ class InstallTests(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def local(self, cmd, data, timeout):
+    def local(self, cmd, data, timeout, host_file=None):
+        if host_file and not data:
+            host_file.write_text("local ssh-ed25519 " + getattr(self, "peer", "c2FtcGxl"))
+        if data and "key_size=0\n" not in cmd:
+            self.assertTrue(host_file and host_file.is_file())
         self.uploads += bool(data)
         for path, name in [("/proc/cpuinfo", "cpu"), ("/run/service/qtcar/qtcar.pid", "pid"),
                            ("/proc/$pid/maps", "maps"), ("/proc/sys/kernel/random/boot_id", "boot"),
@@ -177,6 +197,109 @@ class InstallTests(unittest.TestCase):
         out = p.stdout.replace(str(self.home).encode(), b"/home/allplay-tesla")
         out = out.replace(str(self.dest).encode(), b"/tmp/allplay-tesla")
         return p.returncode, out, p.stderr
+
+    def make_pair(self):
+        # Disposable local test certificate; no Apple identity or real credentials.
+        from datetime import datetime, timedelta, timezone
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization as ser
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.serialization import pkcs7
+        folder = self.root / "测试 身份"
+        folder.mkdir(exist_ok=True)
+        now = datetime.now(timezone.utc)
+        key = ec.generate_private_key(ec.SECP256R1())
+        subject = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "offline.invalid")])
+        cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+                .public_key(key.public_key()).serial_number(1).not_valid_before(now)
+                .not_valid_after(now + timedelta(days=1)).sign(key, hashes.SHA256()))
+        (folder / "identity.pk8").write_bytes(key.private_bytes(
+            ser.Encoding.DER, ser.PrivateFormat.PKCS8, ser.NoEncryption()))
+        (folder / "certificate.p7b").write_bytes(pkcs7.serialize_certificates([cert], ser.Encoding.DER))
+        return folder
+
+    def test_local_validation_never_connects(self):
+        folder = self.make_pair()
+        message = ap.run("mfi", mfi_dir=folder)["msg"]
+        self.assertIn("匹配", message)
+        self.assertNotIn(str(folder), message)
+        ap.latest.assert_not_called()
+        ap.fetch.assert_not_called()
+        ap.model_manager._ssh_input.assert_not_called()
+
+    def test_refuse_incomplete_invalid_symlink_and_mismatched_pair(self):
+        folder = self.make_pair()
+        old = (folder / "identity.pk8").read_bytes()
+        self.make_pair()
+        key = folder / "identity.pk8"
+        key.write_bytes(old)
+        with self.assertRaisesRegex(ValueError, "不匹配"):
+            ap.run("check", mfi_dir=folder)
+        key.write_bytes(b"invalid")
+        with self.assertRaisesRegex(ValueError, "解析"):
+            ap.run("check", mfi_dir=folder)
+        key.unlink()
+        with self.assertRaisesRegex(ValueError, "无法读取"):
+            ap.run("check", mfi_dir=folder)
+        key.symlink_to(folder / "certificate.p7b")
+        with self.assertRaisesRegex(ValueError, "普通文件"):
+            ap.run("check", mfi_dir=folder)
+        ap.model_manager._ssh_input.assert_not_called()
+        ap.fetch.assert_not_called()
+
+    def test_first_install_with_identity(self):
+        folder = self.make_pair()
+        check = ap.run("check", mfi_dir=folder)
+        self.assertIn("将写入", check["msg"])
+        self.assertIn("SSH 指纹", check["msg"])
+        self.assertEqual(self.uploads, 0)
+        result = ap.run("install", check["token"], mfi_dir=folder)
+        self.assertIn("已写入", result["msg"])
+        self.assertEqual(self.uploads, 1)
+        self.assertEqual((self.dest / "identity").stat().st_mode & 0o777, 0o700)
+        for name in ("identity.pk8", "certificate.p7b"):
+            path = self.dest / "identity" / name
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertTrue(path.read_bytes() == (folder / name).read_bytes())
+            self.assertNotIn(path.read_bytes(), ap.cache_file().read_bytes())
+
+    def test_changed_pair_or_host_requires_recheck(self):
+        folder = self.make_pair()
+        token = ap.run("check", mfi_dir=folder)["token"]
+        self.make_pair()
+        with self.assertRaisesRegex(ValueError, "已变化"):
+            ap.run("install", token, mfi_dir=folder)
+        token = ap.run("check", mfi_dir=folder)["token"]
+        self.peer = "ZGlmZmVyZW50"
+        with self.assertRaisesRegex(ValueError, "已变化"):
+            ap.run("install", token, mfi_dir=folder)
+        with self.assertRaisesRegex(ValueError, "已变化"):
+            ap.run("install", token)
+        self.assertEqual(self.uploads, 0)
+
+    def test_replacing_identity_keeps_old_backup_and_pairing(self):
+        folder = self.make_pair()
+        live = self.existing()
+        for name in ("identity.pk8", "certificate.p7b"):
+            (live / "identity" / name).write_bytes(b"old")
+        check = ap.run("check", mfi_dir=folder)
+        self.assertIn("替换", check["msg"])
+        ap.run("install", check["token"], mfi_dir=folder)
+        backup, = self.home.glob(".allplay.*/previous")
+        for name in ("identity.pk8", "certificate.p7b"):
+            self.assertTrue((live / "identity" / name).read_bytes() == (folder / name).read_bytes())
+            self.assertTrue((backup / "identity" / name).read_bytes() == b"old")
+        self.assertEqual((live / "phone-state/keep").read_text(), "data")
+
+    def test_transfer_failure_drops_staged_identity(self):
+        folder = self.make_pair()
+        live = self.existing()
+        self.fault = "dd() { return 1; }\n"
+        token = ap.run("check", mfi_dir=folder)["token"]
+        with self.assertRaisesRegex(ValueError, "MFi 文件传输失败"):
+            ap.run("install", token, mfi_dir=folder)
+        self.assertEqual((live / "identity/keep").read_text(), "data")
+        self.assertFalse(list(self.home.glob(".allplay.*")))
 
     def test_first_install(self):
         check = ap.run("check")

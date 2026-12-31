@@ -36,3 +36,7 @@ desktop.ini
 
 # ── 本地车机备份（含个人车辆数据，不入库）──
 backups/
+
+# AllPlay MFi 私有身份文件
+identity.pk8
+certificate.p7b

@@ -167,6 +167,7 @@ final class Backend: ObservableObject {
 
     @Published var apBusy = false
     @Published var apToken = ""
+    @Published var apMfiDir: String?
     @Published var apMsg = ""
 
     // EAP 无模块（eap_mod.py：sdv VAPI_autopilot=2 + keepalive + 开机自启）
@@ -1364,9 +1365,30 @@ extension Backend {
 
 // MARK: - ⑦ AllPlay
 extension Backend {
-    func allPlay(_ action: String, message: String) async {
+    func clearAllPlayIdentity() {
+        apMfiDir = nil
+        apToken = ""
+        apMsg = "未选择本地身份文件。检查安装条件时将读取车机已有身份状态。"
+    }
+
+    func chooseAllPlayIdentity() {
+        let panel = NSOpenPanel()
+        panel.title = "选择包含 identity.pk8 和 certificate.p7b 的文件夹"
+        panel.prompt = "选择并校验"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        clearAllPlayIdentity()
+        Task { await allPlay("mfi", message: "正在本机校验 MFi 文件…", folder: folder.path) }
+    }
+
+    func allPlay(_ action: String, message: String, folder: String? = nil) async {
         guard !apBusy else { return }
-        let args = action == "install" ? [action, apToken] : [action]
+        var args = action == "install" ? [action, apToken] : [action]
+        if ["mfi", "check", "install"].contains(action), let path = folder ?? apMfiDir {
+            args += ["--mfi-dir", path]
+        }
         apToken = ""
         apBusy = true
         apMsg = message
@@ -1378,8 +1400,12 @@ extension Backend {
             return
         }
         apMsg = msg
-        if action == "check", code == 0, result["ok"] as? Bool == true {
-            apToken = result["token"] as? String ?? ""
+        guard code == 0, result["ok"] as? Bool == true else { return }
+        switch action {
+        case "mfi": apMfiDir = folder
+        case "check": apToken = result["token"] as? String ?? ""
+        case "install": apMfiDir = nil
+        default: break
         }
     }
 }
@@ -1392,6 +1418,25 @@ struct AllPlayView: View {
             VStack(alignment: .leading, spacing: 18) {
                 Text("AllPlay · 无线 CarPlay").font(.largeTitle).bold()
                 Text("仅适用于 Intel Atom MCU2。安装前请挂入 P 挡，并在①页确认 SSH 通道已连通。")
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Button(backend.apMfiDir == nil ? "选择文件夹…" : "重新选择…") {
+                                backend.chooseAllPlayIdentity()
+                            }
+                            if backend.apMfiDir != nil {
+                                Label("已选择匹配的证书和私钥", systemImage: "checkmark.circle.fill")
+                                    .foregroundStyle(.green)
+                                Spacer()
+                                Button("清除选择") { backend.clearAllPlayIdentity() }
+                            } else {
+                                Text("未选择，更新时保留车机已有身份").foregroundStyle(.secondary)
+                            }
+                        }.disabled(backend.apBusy)
+                        Text("选择含有授权 identity.pk8 和 certificate.p7b 的文件夹。仅在确认安装后传至车机。")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                } label: { Label("MFi 身份文件（可选）", systemImage: "key.fill") }
                 GroupBox {
                     VStack(alignment: .leading, spacing: 14) {
                         Text("无需登录 GitHub。下载并校验可在连接车机前完成，也可以直接检查安装条件。")

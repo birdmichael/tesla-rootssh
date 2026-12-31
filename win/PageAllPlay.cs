@@ -22,6 +22,15 @@ internal static class PageAllPlay
 
         Add(Ui.H1("AllPlay · 无线 CarPlay"));
         Add(Ui.Text("仅适用于 Intel Atom MCU2。安装前请挂入 P 挡，并在①页确认 SSH 通道已连通。"));
+        Add(Ui.Group("MFi 身份文件（可选）"));
+        var identity = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        var choose = Ui.Btn("选择文件夹…", 135);
+        var clear = Ui.Btn("清除选择", 105);
+        var state = Ui.Text("");
+        state.Margin = new Padding(10, 9, 10, 0);
+        identity.Controls.AddRange([choose, state, clear]);
+        Add(identity);
+        Add(Ui.Sub1("选择含有授权 identity.pk8 和 certificate.p7b 的文件夹。仅在确认安装后传至车机。"));
         Add(Ui.Group("AllPlay 最新正式版"));
         Add(Ui.Sub1("无需登录 GitHub。下载并校验可在连接车机前完成，也可以直接检查安装条件。"));
         var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
@@ -52,11 +61,24 @@ internal static class PageAllPlay
         Add(docs);
 
         string token = "";
-        async Task Run(string action, string message)
+        string? mfiDir = null;
+        void SelectIdentity(string? folder)
+        {
+            mfiDir = folder;
+            token = "";
+            install.Enabled = false;
+            clear.Visible = folder != null;
+            choose.Text = folder == null ? "选择文件夹…" : "重新选择…";
+            state.Text = folder == null ? "未选择，更新时保留车机已有身份" : "已选择匹配的证书和私钥";
+        }
+        SelectIdentity(null);
+        async Task Run(string action, string message, string? folder = null)
         {
             var args = action == "install" ? $"install {token}" : action;
+            if (action is "mfi" or "check" or "install" && (folder ?? mfiDir) is string path)
+                args += $" --mfi-dir \"{Path.Combine(path, ".")}\"";
             token = "";
-            buttons.Enabled = install.Enabled = false;
+            identity.Enabled = buttons.Enabled = install.Enabled = false;
             output.Text = message;
             try
             {
@@ -64,8 +86,10 @@ internal static class PageAllPlay
                 using var doc = JsonDocument.Parse(text);
                 var result = doc.RootElement;
                 output.Text = result.GetProperty("msg").GetString()?.ReplaceLineEndings();
-                if (action == "check" && code == 0 && result.GetProperty("ok").GetBoolean()
-                    && result.TryGetProperty("token", out var t) && t.GetString() is string value
+                if (code != 0 || !result.GetProperty("ok").GetBoolean()) return;
+                if (action == "mfi") SelectIdentity(folder);
+                if (action == "install") SelectIdentity(null);
+                if (action == "check" && result.TryGetProperty("token", out var t) && t.GetString() is string value
                     && Regex.IsMatch(value, "^[a-f0-9]{64}$"))
                     token = value;
             }
@@ -75,10 +99,26 @@ internal static class PageAllPlay
             }
             finally
             {
-                buttons.Enabled = true;
+                identity.Enabled = buttons.Enabled = true;
                 install.Enabled = token.Length > 0;
             }
         }
+        choose.Click += async (_, _) =>
+        {
+            using var picker = new FolderBrowserDialog
+            {
+                Description = "选择包含 identity.pk8 和 certificate.p7b 的文件夹",
+                UseDescriptionForTitle = true, ShowNewFolderButton = false
+            };
+            if (picker.ShowDialog(panel) != DialogResult.OK) return;
+            SelectIdentity(null);
+            await Run("mfi", "正在本机校验 MFi 文件…", picker.SelectedPath);
+        };
+        clear.Click += (_, _) =>
+        {
+            SelectIdentity(null);
+            output.Text = "未选择本地身份文件。检查安装条件时将读取车机已有身份状态。";
+        };
         bool queried = false;
         async void QueryOnFirstShow(object? sender, EventArgs e)
         {
