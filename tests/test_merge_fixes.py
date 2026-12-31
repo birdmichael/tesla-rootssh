@@ -170,9 +170,14 @@ class TestB3RevertMounts(unittest.TestCase):
     def test_car_patch_revert_lib_preserves_cg_cv_when_webcam_full_active(self):
         gid = "fsd"
         fake_d = {"bt": {f"{gid}_{i}": p["new"] for i, p in enumerate(car_patch.BY_ID[gid]["patches"])}}
+        def fake_ssh(cmd, timeout=90):
+            if "SERVICE_STABLE" in cmd:
+                return True, "run: ok: (pid 1) 1s\nrun: ok: (pid 1) 2s\nSERVICE_STABLE\n", ""
+            return True, "ok", ""
+
         with mock.patch.object(car_patch, "_probe", side_effect=[
                 (fake_d, ""), ({"bt": {}}, ""), ({"bt": {}}, "")]), \
-                mock.patch.object(car_patch, "ssh_ok", return_value=(True, "ok", "")), \
+                mock.patch.object(car_patch, "ssh_ok", side_effect=fake_ssh), \
                 mock.patch.object(car_patch, "_enabled_groups_state", return_value=set()), \
                 mock.patch.object(car_patch.mcu_mod, "gui_guard_active", return_value=False), \
                 mock.patch.object(car_patch.mcu_mod, "webcam_full_active", return_value=True), \
@@ -499,6 +504,8 @@ class TestAgyReviewFixes(unittest.TestCase):
                 return True, "sdv_ok\n", ""
             if "created" in cmd:
                 return True, "created\n", ""
+            if "SERVICE_STABLE" in cmd:
+                return True, "run: ok: (pid 1) 1s\nrun: ok: (pid 1) 2s\nSERVICE_STABLE\n", ""
             return True, "ok\n", ""
 
         patches = [{"id": 1, "offset": 16, "new": "b001c39090"}]
@@ -611,8 +618,10 @@ class TestSync5e2e086(unittest.TestCase):
         self.assertIn('VAPI_N="$D/.vapi.retry"', ka)
         self.assertIn('VAPI_NEXT="$D/.vapi.next"', ka)
         self.assertIn('VAPI_GAVEUP="$D/.vapi.gaveup"', ka)
-        self.assertIn('if [ "$n" -ge 4 ]; then', ka)
-        self.assertIn('echo 5 > "$VAPI_N"; : > "$VAPI_GAVEUP"', ka)
+        # 上游 PR40：首次写入仍被抹回就停手（不再自动重写，避免对未知固件反复触发重启）
+        self.assertIn('if [ "$n" -ge 1 ]; then', ka)
+        self.assertIn(': > "$VAPI_GAVEUP"', ka)
+        self.assertIn("不再自动重写", ka)
         self.assertIn("1) dly=30;; 2) dly=60;; 3) dly=120;; *) dly=300;;", ka)
         self.assertIn('vapi_guard "$v"', ka)
         # 本地 %LDVS% 占位替换与 record_orig 空文件保护仍然生效
@@ -646,10 +655,17 @@ class TestSync5e2e086(unittest.TestCase):
         # apply 实际下发：重置退避标记；revert 实际下发：清理退避标记
         cmds = []
 
+        once_out = ("VAPI_autopilot,Enhanced\nVAPI_autopilotBase,Enhanced\n"
+                    "FEATURE_dasLaneSupportSystemEnabled,true\nFEATURE_dasDriveOnNavEnabled,true\n"
+                    "FEATURE_dasDriveOnNavMapsOkay,true\nFEATURE_enableTeslaLanePositionAlgo,true\n"
+                    "FEATURE_useWayLaneProb,true\nFEATURE_actuallySmartSummonEnabled,true\n"
+                    "FEATURE_teslaAutoparkDisabled,false\n")
+        guard = {"ok": True, "groups": {"summon": {"state": "on", "mounted": True}}}
+
         def fake_apply_ssh(cmd, timeout=90):
             cmds.append(cmd)
             if "--once" in cmd:
-                return True, "VAPI_autopilot,Enhanced\nFEATURE_dasLaneSupportSystemEnabled,true\n", ""
+                return True, once_out, ""
             if "setsid" in cmd:
                 return True, "launched\n", ""
             if "grep -E '^(VAPI_autopilot|GUI_" in cmd:
@@ -658,6 +674,8 @@ class TestSync5e2e086(unittest.TestCase):
 
         with mock.patch.object(eap_mod, "tunnel_up", return_value=True), \
                 mock.patch.object(eap_mod, "ssh_ok", side_effect=fake_apply_ssh), \
+                mock.patch.object(eap_mod, "_amd30012_prepare", return_value=(False, "OTHER")), \
+                mock.patch.object(car_patch, "status", return_value=guard), \
                 mock.patch("trs_state.set_flag"):
             res = eap_mod.apply(do_autostart=False)
         self.assertTrue(res["ok"], res)
@@ -717,32 +735,27 @@ class TestSync5e2e086(unittest.TestCase):
                 self.assertNotIn("illegal number", r.stderr.lower())
                 return r
 
-            step(1000, "Basic")
+            # 上游 PR40：写一次仍被抹回就停手（置 gaveup，不再重写，避免对未知固件反复触发重启）
+            step(1000, "Basic")   # 第一次写
             self.assertEqual((val(".vapi.retry"), val(".vapi.next"), calls()), ("1", "1030", 1))
             step(1000, "Basic")   # 退避窗口内不写
             self.assertEqual((val(".vapi.retry"), val(".vapi.next"), calls()), ("1", "1030", 1))
-            step(1030, "Basic")   # 30s 后第 2 次 → 退避 60s
-            self.assertEqual((val(".vapi.retry"), val(".vapi.next"), calls()), ("2", "1090", 2))
-            step(1091, "Basic")   # 第 3 次 → 退避 120s
-            self.assertEqual((val(".vapi.retry"), val(".vapi.next"), calls()), ("3", "1211", 3))
-            step(1212, "Basic")   # 第 4 次 → 退避 300s
-            self.assertEqual((val(".vapi.retry"), val(".vapi.next"), calls()), ("4", "1512", 4))
-            step(1513, "Basic")   # 连续被抹回 4 次后停手并置 gaveup
-            self.assertEqual((val(".vapi.retry"), calls()), ("5", 4))
+            step(1030, "Basic")   # 首次写入后仍被抹回 → 停手并置 gaveup
+            self.assertEqual((val(".vapi.retry"), calls()), ("1", 1))
             self.assertTrue(os.path.exists(os.path.join(td, ".vapi.gaveup")))
             step(9999, "Basic")   # gaveup 后不再写
-            self.assertEqual(calls(), 4)
+            self.assertEqual(calls(), 1)
 
             # L1：0 字节状态文件不能报 bad number
             open(os.path.join(td, ".vapi.retry"), "w").close()
             open(os.path.join(td, ".vapi.next"), "w").close()
             os.remove(os.path.join(td, ".vapi.gaveup"))
             step(2000, "Basic")
-            self.assertEqual((val(".vapi.retry"), val(".vapi.next"), calls()), ("1", "2030", 5))
+            self.assertEqual((val(".vapi.retry"), val(".vapi.next"), calls()), ("1", "2030", 2))
 
             # 稳定保持 Enhanced 且过退避窗 → 清零重试计数与 gaveup
             with open(os.path.join(td, ".vapi.retry"), "w", encoding="utf-8") as f:
-                f.write("3")
+                f.write("1")
             with open(os.path.join(td, ".vapi.next"), "w", encoding="utf-8") as f:
                 f.write("100")
             open(os.path.join(td, ".vapi.gaveup"), "w").close()
@@ -750,7 +763,7 @@ class TestSync5e2e086(unittest.TestCase):
             self.assertEqual(val(".vapi.retry"), "0")
             self.assertFalse(os.path.exists(os.path.join(td, ".vapi.next")))
             self.assertFalse(os.path.exists(os.path.join(td, ".vapi.gaveup")))
-            self.assertEqual(calls(), 5)
+            self.assertEqual(calls(), 2)   # Enhanced 稳定保持：不再写 sdv
 
     def test_otahide_entry_new_and_reloc_merges_with_fsd_cn(self):
         otahide = car_patch.BY_ID["otahide"]["patches"]
@@ -882,9 +895,16 @@ class TestSync5e2e086(unittest.TestCase):
             if "sv stop " in cmd:
                 return True, "stopped\n", ""
             if "sv restart " in cmd:
-                return True, "run: ok\n", ""
+                # 上游 PR40：_service_health_command 需要两次同 PID + 明确 run: 状态
+                return True, "run: ok: (pid 1) 1s\nrun: ok: (pid 1) 2s\nSERVICE_STABLE\n", ""
             if "echo cleaned" in cmd:
                 return True, "cleaned\n", ""
+            if "AUTOSHIFT_ENABLED" in cmd:
+                return True, "AUTOSHIFT_ENABLED\n", ""
+            if "AUTOSHIFT_RESTORED" in cmd:
+                return True, "AUTOSHIFT_RESTORED\n", ""
+            if "NO_AUTOSHIFT_BACKUP" in cmd:
+                return True, "NO_AUTOSHIFT_BACKUP\n", ""
             return True, "ok\n", ""
 
         def note(gid, on):
@@ -1034,21 +1054,38 @@ class TestSyncF41d777(unittest.TestCase):
     """上游 f41d777：apply() 写入新 keepalive 脚本后必须杀掉旧常驻进程再拉起，
     否则升级后旧进程内存里仍是旧逻辑（没有 VAPI 退避），新退避永不生效。"""
 
+    @staticmethod
+    def _once_output():
+        # apply() 的「立即应用一轮」回读校验要求所有 EAP 开关都在（上游 PR40）
+        return ("VAPI_autopilot,Enhanced\n"
+                "VAPI_autopilotBase,Enhanced\n"
+                + "".join("%s,%s\n" % (k, v) for k, v in [
+                    ("FEATURE_dasLaneSupportSystemEnabled", "true"),
+                    ("FEATURE_dasDriveOnNavEnabled", "true"),
+                    ("FEATURE_dasDriveOnNavMapsOkay", "true"),
+                    ("FEATURE_enableTeslaLanePositionAlgo", "true"),
+                    ("FEATURE_useWayLaneProb", "true"),
+                    ("FEATURE_actuallySmartSummonEnabled", "true"),
+                    ("FEATURE_teslaAutoparkDisabled", "false")]))
+
     def _apply_cmds(self, mod):
         cmds = []
 
         def fake_ssh(cmd, timeout=90):
             cmds.append(cmd)
             if "--once" in cmd:
-                return True, "VAPI_autopilot,Enhanced\nFEATURE_dasLaneSupportSystemEnabled,true\n", ""
+                return True, self._once_output(), ""
             if "setsid" in cmd:
                 return True, "launched\n", ""
             if "grep -E '^(VAPI_autopilot|GUI_" in cmd:
                 return True, "VAPI_autopilot,Enhanced\nGUI_actuallySmartSummonAvailable,true\n", ""
             return True, "ok\n", ""
 
+        guard = {"ok": True, "groups": {"summon": {"state": "on", "mounted": True}}}
         with mock.patch.object(mod, "tunnel_up", return_value=True), \
                 mock.patch.object(mod, "ssh_ok", side_effect=fake_ssh), \
+                mock.patch.object(mod, "_amd30012_prepare", return_value=(False, "OTHER")), \
+                mock.patch.object(car_patch, "status", return_value=guard), \
                 mock.patch("trs_state.set_flag"):
             res = mod.apply(do_autostart=False)
         self.assertTrue(res["ok"], res)
@@ -1075,21 +1112,25 @@ class TestSyncF41d777(unittest.TestCase):
     def test_apply_step_rejects_legacy_already_output(self):
         cmds = []
         responses = []
+        guard = {"ok": True, "groups": {"summon": {"state": "on", "mounted": True}}}
 
         def fake_ssh(cmd, timeout=90):
             cmds.append(cmd)
             if "--once" in cmd:
-                return True, "VAPI_autopilot,Enhanced\nFEATURE_dasLaneSupportSystemEnabled,true\n", ""
+                return True, self._once_output(), ""
             if "setsid" in cmd:
                 return True, responses[0], ""
             if "grep -E '^(VAPI_autopilot|GUI_" in cmd:
                 return True, "VAPI_autopilot,Enhanced\n", ""
             return True, "ok\n", ""
 
-        for out, want_ok in (("already\n", False), ("launched\n", True), ("disabled\n", True)):
+        # 上游 PR40：启动命令要求实际回显 launched（旧 already / disabled 都不算成功）
+        for out, want_ok in (("already\n", False), ("launched\n", True), ("disabled\n", False)):
             responses[:] = [out]
             with mock.patch.object(eap_mod, "tunnel_up", return_value=True), \
                     mock.patch.object(eap_mod, "ssh_ok", side_effect=fake_ssh), \
+                    mock.patch.object(eap_mod, "_amd30012_prepare", return_value=(False, "OTHER")), \
+                    mock.patch.object(car_patch, "status", return_value=guard), \
                     mock.patch("trs_state.set_flag"):
                 res = eap_mod.apply(do_autostart=False)
             step = [s for s in res["steps"] if s["step"].startswith("重启 eap-keepalive")][0]
@@ -1205,6 +1246,165 @@ class TestEapAmd30012Path(unittest.TestCase):
             eap_mod._amd30012_restore()
         self.assertNotIn("/var/car-menu", cmds2[0])
         self.assertIn(eap_mod.AMD30012_COPY, cmds2[0])
+
+
+class TestUpstreamV1111Pr40Selective(unittest.TestCase):
+    """上游 v1.1.11（PR #40 / 6b1914d / 9a6e79a）选择性合并的回归：
+    - 非 AMD 300.12 的 EAP 必须 summon「配置变化不自动重启」补丁已挂载（预检，不写 DataValue）
+    - drivemodes 组同样要求 summon 已挂载（FEATURE_autoshiftDREnabled 会触发配置处理）
+    - 服务健康检查（两次同 PID + 明确 run: 状态），不稳定则回滚
+    - SR：200.11 / AMD 300.12 同一个 orig profile（alt_libs 认两个原版 lib 哈希）
+    - restore 固定先 summon 再其它库组
+    """
+
+    @staticmethod
+    def _guard(state="on", mounted=True):
+        return {"ok": True, "groups": {"summon": {"state": state, "mounted": mounted},
+                                       "noelon": {"state": "off"}}}
+
+    def test_eap_apply_aborts_before_data_values_without_summon_guard(self):
+        with mock.patch.object(eap_mod, "tunnel_up", return_value=True), \
+                mock.patch.object(eap_mod, "_amd30012_prepare", return_value=(False, "OTHER")), \
+                mock.patch.object(car_patch, "status", return_value=self._guard("off", False)), \
+                mock.patch.object(eap_mod, "ssh_ok") as remote:
+            result = eap_mod.apply()
+        self.assertFalse(result["ok"])
+        self.assertIn("必须先确认 summon", result["msg"])
+        remote.assert_not_called()
+
+    def test_eap_apply_amd30012_skips_summon_guard(self):
+        # AMD 300.12 走精确 SHA 的 restartProcess 补丁，不要求 summon
+        with mock.patch.object(eap_mod, "tunnel_up", return_value=True), \
+                mock.patch.object(eap_mod, "_amd30012_prepare",
+                                  return_value=(True, "AMD30012")), \
+                mock.patch.object(car_patch, "status",
+                                  return_value=self._guard("off", False)), \
+                mock.patch.object(eap_mod, "ssh_ok", return_value=(True, "other", "")) as remote:
+            result = eap_mod.apply()
+        # 预检通过：已发出远端命令（后续步骤失败不是因为预检拦下）
+        self.assertTrue(remote.called)
+        steps = {s["step"]: s for s in result["steps"]}
+        self.assertTrue(steps["AMD 300.12 重启补丁预检"]["ok"])
+
+    def test_eap_keepalive_renders_autopilotbase_only_for_amd30012(self):
+        self.assertIn("VAPI_autopilotBase=Enhanced", eap_mod._features_str(True))
+        self.assertNotIn("VAPI_autopilotBase", eap_mod._features_str(False))
+        kv_true = [l for l in eap_mod._keepalive_rendered(True).splitlines()
+                   if "for kv in" in l][0]
+        kv_false = [l for l in eap_mod._keepalive_rendered(False).splitlines()
+                    if "for kv in" in l][0]
+        self.assertIn("VAPI_autopilotBase=Enhanced", kv_true)
+        self.assertNotIn("VAPI_autopilotBase", kv_false)
+
+    def test_camera_apply_aborts_before_remote_writes_without_summon_guard(self):
+        with mock.patch.object(mcu_mod, "tunnel_up", return_value=True), \
+                mock.patch.object(car_patch, "status", return_value=self._guard("off", False)), \
+                mock.patch.object(mcu_mod, "ssh_ok") as remote:
+            result = mcu_mod.apply()
+        self.assertFalse(result["ok"])
+        self.assertIn("先启用", result["msg"])
+        remote.assert_not_called()
+
+    def test_camera_apply_noelon_conflict_follows_target_list(self):
+        # 本地 noelon 的桩清单仍含 hermes-livestream → 它开着时 A 区按清单判冲突、拦下；
+        # 若清单不含该服务则放行（不是按 noelon 状态一刀切）。
+        self.assertIn(mcu_mod.HERMES_SVC, car_patch.NOELON_SVCS)
+        guard = {"ok": True, "groups": {"summon": {"state": "on", "mounted": True},
+                                        "noelon": {"state": "on"}}}
+        with mock.patch.object(mcu_mod, "tunnel_up", return_value=True), \
+                mock.patch.object(car_patch, "status", return_value=guard), \
+                mock.patch.object(mcu_mod, "ssh_ok") as remote:
+            res = mcu_mod.apply()
+        self.assertFalse(res["ok"])
+        self.assertIn("冲突", res["msg"])
+        remote.assert_not_called()
+        # 目标清单不含 hermes-livestream 时：noelon 开着也放行
+        with mock.patch.object(mcu_mod, "tunnel_up", return_value=True), \
+                mock.patch.object(car_patch, "status", return_value=guard), \
+                mock.patch.object(car_patch, "NOELON_SVCS",
+                                  [s for s in car_patch.NOELON_SVCS
+                                   if s != mcu_mod.HERMES_SVC]), \
+                mock.patch.object(mcu_mod, "ssh_ok", return_value=(True, "ok", "")) as remote2:
+            mcu_mod.apply()
+        self.assertTrue(remote2.called)
+
+    def test_drivemodes_requires_summon_mounted(self):
+        calls = []
+        with mock.patch.object(car_patch, "status",
+                               return_value=self._guard("off", False)), \
+                mock.patch.object(car_patch.mcu_mod, "xpin_off",
+                                  side_effect=lambda: calls.append("xpin") or (True, "ok", [])):
+            res = car_patch.apply_lib("drivemodes")
+        self.assertFalse(res["ok"])
+        self.assertIn("自动换挡未启用", res["msg"])
+        self.assertEqual(calls, [])   # 预检在关 xpin / 改副本之前
+
+    def test_service_health_requires_same_pid_across_samples(self):
+        self.assertTrue(mcu_mod._service_is_running(
+            "run: q: (pid 7) 10s\nrun: q: (pid 7) 15s\nSERVICE_STABLE\n"))
+        self.assertFalse(mcu_mod._service_is_running(
+            "run: q: (pid 7) 10s\nrun: q: (pid 8) 1s\nSERVICE_UNSTABLE\n"))
+        cmd = mcu_mod._service_health_command("qtcar-carserver")
+        self.assertIn("P1=", cmd)
+        self.assertIn("P2=", cmd)
+        self.assertIn("SERVICE_UNSTABLE", cmd)
+
+    def test_sr_amd30012_shares_orig_profile_with_20011(self):
+        import sr_enhance as SR
+        self.assertIs(SR.detect_lib_profile(SR.ORIG_LIB), SR.PROFILE_ORIG)
+        self.assertIs(SR.detect_lib_profile(SR.AMD30012_ORIG_LIB), SR.PROFILE_ORIG)
+        self.assertEqual(SR.detect_zip_profile(SR.ORIG_ZIP).get("id"), "orig")
+        info = SR.detect_build_info(SR.AMD30012_ORIG_LIB, SR.ORIG_ZIP, 2288504, 125466891)
+        self.assertTrue(info["supported"])
+        self.assertEqual(info["profile"]["id"], "orig")
+
+    def test_restore_orders_summon_before_drivemodes(self):
+        import restore
+        order = []
+        fake_state = {"groups": ["drivemodes", "summon", "vent"]}
+        with mock.patch.object(restore.trs_state, "get", return_value=fake_state), \
+                mock.patch.object(restore.mcu_mod, "tunnel_up", return_value=True), \
+                mock.patch.object(restore.mcu_mod, "legacy_cleanup",
+                                  return_value={"ok": True, "mounts": [], "removed": False}), \
+                mock.patch.object(restore, "_detect_custom", return_value={}), \
+                mock.patch.object(restore.car_patch, "apply_lib",
+                                  side_effect=lambda g, restart=False: (
+                                      order.append(g) or {"ok": True, "msg": "ok",
+                                                          "services": ["qtcar"]})), \
+                mock.patch.object(restore, "_restart_services_once",
+                                  return_value={"ok": True, "msg": "ok"}):
+            restore.restore()
+        self.assertEqual(order[0], "summon")
+        self.assertLess(order.index("summon"), order.index("drivemodes"))
+
+    def test_eap_revert_restore_keys_include_autopilotbase(self):
+        seen = []
+
+        def fake_revert_ssh(cmd, timeout=90):
+            seen.append(cmd)
+            if "echo stopped" in cmd:
+                return True, "stopped\n", ""
+            if "echo restored" in cmd:
+                return True, "RESTORED VAPI_autopilot\nRESTORED VAPI_autopilotBase\nrestored\n", ""
+            if "echo done" in cmd:
+                return True, "done\n", ""
+            return True, "ok\n", ""
+
+        with mock.patch.object(eap_mod, "tunnel_up", return_value=True), \
+                mock.patch.object(eap_mod, "ssh_ok", side_effect=fake_revert_ssh), \
+                mock.patch.object(eap_mod, "_remove_autostart_hook", return_value=(True, "removed")), \
+                mock.patch("trs_state.set_flag"):
+            rres = eap_mod.revert()
+        restore_cmd = [c for c in seen if "echo restored" in c][0]
+        self.assertIn("VAPI_autopilotBase", restore_cmd)
+        self.assertTrue(rres["ok"], rres)
+
+    def test_mac_windows_scripts_stay_identical(self):
+        for name in ("eap_mod.py", "mcu_mod.py", "car_patch.py", "restore.py",
+                     "sr_enhance.py", "tesla_groups.py"):
+            with open(os.path.join(MAC_DIR, name), "rb") as f1, \
+                    open(os.path.join(WIN_DIR, name), "rb") as f2:
+                self.assertEqual(f1.read(), f2.read(), name)
 
 
 if __name__ == "__main__":

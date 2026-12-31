@@ -292,6 +292,8 @@ class TestCarDiagFixes(unittest.TestCase):
                 return True, "created\n", ""
             if "/usr/local/bin/sdv" in cmd:
                 return True, "sdv_ok\n", ""
+            if "SERVICE_STABLE" in cmd:
+                return True, "run: ok: (pid 1) 1s\nrun: ok: (pid 1) 2s\nSERVICE_STABLE\n", ""
             if "sv status" in cmd or "sv stop" in cmd:
                 return True, "run: ok\n", ""
             if "mount --bind" in cmd:
@@ -596,19 +598,28 @@ done
         # 1) apply() 第一条命令必须先 kill 旧 PID，再 rm .vapi.gaveup（消除 TOCTOU 竞态）
         cmds = []
 
+        once_out = ("VAPI_autopilot,Enhanced\nVAPI_autopilotBase,Enhanced\n"
+                    "FEATURE_dasLaneSupportSystemEnabled,true\nFEATURE_dasDriveOnNavEnabled,true\n"
+                    "FEATURE_dasDriveOnNavMapsOkay,true\nFEATURE_enableTeslaLanePositionAlgo,true\n"
+                    "FEATURE_useWayLaneProb,true\nFEATURE_actuallySmartSummonEnabled,true\n"
+                    "FEATURE_teslaAutoparkDisabled,false\n")
+        guard = {"ok": True, "groups": {"summon": {"state": "on", "mounted": True}}}
+
         def fake_ssh_ok(cmd, timeout=90):
             cmds.append(cmd)
             if "echo ok" in cmd:
                 return True, "ok", ""
             if "--once" in cmd:
-                return True, "VAPI_autopilot,Enhanced\n", ""
+                return True, once_out, ""
             if "echo launched" in cmd:
                 return True, "launched", ""
             return True, "VAPI_autopilot,Enhanced\n", ""
 
         with mock.patch.object(eap_mod, "tunnel_up", return_value=True), \
                 mock.patch.object(eap_mod, "ssh_ok", side_effect=fake_ssh_ok), \
-                mock.patch.object(eap_mod, "_install_autostart_hook", return_value=(True, "already")):
+                mock.patch.object(eap_mod, "_amd30012_prepare", return_value=(False, "OTHER")), \
+                mock.patch.object(eap_mod, "_install_autostart_hook", return_value=(True, "already")), \
+                mock.patch.object(car_patch, "status", return_value=guard):
             res = eap_mod.apply(do_autostart=True)
         self.assertTrue(res["ok"], res)
         first = cmds[0]

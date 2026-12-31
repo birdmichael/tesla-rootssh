@@ -513,9 +513,12 @@ def restore():
         return r
 
     # 1) B 区库补丁组（批处理：先只写/挂载，不重启，整轮统一重启一次）
-    for gid in groups:
-        if gid == "noelon" or gid not in car_patch.KINDS:
-            continue
+    #    顺序：先 summon —— PR40 之后 drivemodes（写 FEATURE_autoshiftDREnabled）
+    #    和 EAP 都要求 summon 的「配置变化不自动重启」已挂载；trs_state 记录顺序可能把
+    #    drivemodes 排在 summon 前面，照单重放会被预检拦下，所以固定把 summon 提前。
+    _order = sorted([g for g in groups if g != "noelon" and g in car_patch.KINDS],
+                    key=lambda g: (0 if g == "summon" else 1, groups.index(g)))
+    for gid in _order:
         run_step("B区 " + _title(gid), (lambda g=gid: car_patch.apply_lib(g, restart=False)))
     # 2) A 区（defer_restart 让 sdv / CAM_DV 等延后到统一重启后再写，避免服务未起误报）
     if has_mcu:

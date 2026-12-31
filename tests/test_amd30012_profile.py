@@ -110,9 +110,13 @@ class Amd30012ProfileTests(unittest.TestCase):
 
 class Amd30012EapTests(unittest.TestCase):
     def test_vapi_autopilot_base_in_features(self):
-        feats = dict(eap_mod.EAP_FEATURES)
-        self.assertEqual(feats.get("VAPI_autopilotBase"), "Enhanced")
-        self.assertIn("VAPI_autopilotBase=Enhanced", eap_mod._features_str())
+        # 上游 6b1914d：VAPI_autopilotBase 只在 AMD 300.12 路径写（200.11 写 Enhanced 会被
+        # 网关抹回并触发重启循环，且回读校验会恒失败把整个 EAP 回滚掉）。
+        self.assertNotIn("VAPI_autopilotBase", dict(eap_mod.EAP_FEATURES))
+        amd = dict(eap_mod.EAP_FEATURES_AMD30012)
+        self.assertEqual(amd.get("VAPI_autopilotBase"), "Enhanced")
+        self.assertIn("VAPI_autopilotBase=Enhanced", eap_mod._features_str(True))
+        self.assertNotIn("VAPI_autopilotBase", eap_mod._features_str(False))
         self.assertIn("VAPI_autopilotBase", eap_mod._all_eap_keys())
 
 
@@ -202,19 +206,22 @@ class Amd30012LiveTests(unittest.TestCase):
 
 
 class Amd30012SrTests(unittest.TestCase):
+    """上游 9a6e79a：AMD 300.12 与 200.11 共用同一套偏移/代码页、同为 ORIG_ZIP，
+    只有原版 lib 哈希不同 → 同一个 orig profile 认两个哈希（alt_libs），不再单列 amd30012 profile。"""
+
     def test_amd_profile_registered_with_shared_zip(self):
         self.assertEqual(SR.AMD30012_ORIG_LIB,
                          "101d587fafbb410ed6fbe924da815d72eff31f2a24378709fdb97d151fad4f0e")
-        self.assertEqual(SR.PROFILES["amd30012"]["orig_lib"], SR.AMD30012_ORIG_LIB)
-        self.assertEqual(SR.PROFILES["amd30012"]["orig_zip"], SR.ORIG_ZIP)
-        # 200.11 orig 仍在（没有被替换掉）
+        self.assertNotIn("amd30012", SR.PROFILES)          # 已并入 orig（alt_libs）
+        self.assertIn(SR.AMD30012_ORIG_LIB, SR._lib_hash_of(SR.PROFILE_ORIG))
+        self.assertEqual(SR.PROFILE_ORIG["orig_zip"], SR.ORIG_ZIP)
+        # 200.11 orig 与 AMD 300.12 都识别为 orig
         self.assertIs(SR.detect_lib_profile(SR.ORIG_LIB), SR.PROFILE_ORIG)
-        self.assertIs(SR.detect_lib_profile(SR.AMD30012_ORIG_LIB), SR.PROFILES["amd30012"])
-        # zip 哈希共用时以 lib 消歧
+        self.assertIs(SR.detect_lib_profile(SR.AMD30012_ORIG_LIB), SR.PROFILE_ORIG)
         info = SR.detect_build_info(SR.AMD30012_ORIG_LIB, SR.ORIG_ZIP, 2288504, 125466891)
         self.assertTrue(info["supported"])
-        self.assertEqual(info["profile"]["id"], "amd30012")
-        self.assertEqual(info["name"], "2026.26.300.12（AMD）")
+        self.assertEqual(info["profile"]["id"], "orig")
+        self.assertEqual(info["name"], "2026.26.200.11 / 2026.26.300.12（非 fsd-cn）")
         self.assertEqual((info["lib_state"], info["zip_state"]), ("orig", "orig"))
         # 200.11 orig 仍识别为 orig
         info = SR.detect_build_info(SR.ORIG_LIB, SR.ORIG_ZIP, 2288504, 125466891)
@@ -235,17 +242,9 @@ class Amd30012SrTests(unittest.TestCase):
                 mock.patch.object(SR, "_junc_state", return_value=(0, "")):
             r = SR.status()
         self.assertTrue(r["build_supported"])
-        self.assertEqual(r["build"], "2026.26.300.12（AMD）")
+        self.assertEqual(r["build"], "2026.26.200.11 / 2026.26.300.12（非 fsd-cn）")
         self.assertTrue(r["flags"]["orig_lib_exposed"])
         self.assertTrue(r["flags"]["orig_zip_exposed"])
-
-    def test_amd_profile_tables_match_orig(self):
-        p = SR.PROFILES["amd30012"]
-        o = SR.PROFILE_ORIG
-        for k in ("ph", "code", "state", "code_size", "state_size",
-                  "lib_new_size", "zip_new_size", "ddpatch", "hooks", "keychecks",
-                  "junc", "new_lib", "new_zip", "junc_va", "junc_off"):
-            self.assertEqual(p[k], o[k], k)
 
 
 class Amd30012PackagingTests(unittest.TestCase):

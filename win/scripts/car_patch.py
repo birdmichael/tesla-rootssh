@@ -54,6 +54,38 @@ KINDS["noelon"] = "noelon"
 
 # 构建识别：按共享库大小区分已知构建（原厂 2026.26.200.11 fsd-cn vs 其它/原版构建）。
 # 只用于选择构建感知的补丁表/跳过条目；具体字节仍逐处 old/new/符号校验。
+AUTO_SHIFT_DV = "FEATURE_autoshiftDREnabled"
+AUTO_SHIFT_ORIG = "/home/tesla/car-menu/drivemodes-autoshift.original"
+
+
+def _autoshift_apply():
+    """Enable the actual D/R auto-shift DataValue and verify it; save its prior value."""
+    cmd = (
+        "mkdir -p /home/tesla/car-menu || exit 30; "
+        "if [ ! -s %s ]; then V=$(/usr/local/bin/ldvs 2>/dev/null | grep -E '^%s,' | head -1 | cut -d, -f2); "
+        "case \"$V\" in true|false|0|1) printf '%%s' \"$V\" > %s;; *) echo DV_ORIG_MISSING; exit 31;; esac; fi; "
+        "/usr/local/bin/sdv %s true >/dev/null 2>&1 || { echo DV_WRITE_FAILED; exit 32; }; "
+        "V=$(/usr/local/bin/ldvs 2>/dev/null | grep -E '^%s,' | head -1 | cut -d, -f2); "
+        "[ \"$V\" = true ] || { echo DV_READBACK_FAILED:$V; exit 33; }; echo AUTOSHIFT_ENABLED"
+    ) % (AUTO_SHIFT_ORIG, AUTO_SHIFT_DV, AUTO_SHIFT_ORIG, AUTO_SHIFT_DV, AUTO_SHIFT_DV)
+    ok, o, e = ssh_ok(cmd, timeout=45)
+    return ok and "AUTOSHIFT_ENABLED" in (o or ""), (o or e).strip()
+
+
+def _autoshift_restore():
+    """Restore the exact saved auto-shift value; never guess a default."""
+    cmd = (
+        "if [ ! -s %s ]; then echo NO_AUTOSHIFT_BACKUP; exit 34; fi; "
+        "V=$(cat %s 2>/dev/null); case \"$V\" in true|false|0|1) ;; *) echo BAD_AUTOSHIFT_BACKUP; exit 35;; esac; "
+        "/usr/local/bin/sdv %s \"$V\" >/dev/null 2>&1 || { echo DV_RESTORE_FAILED; exit 36; }; "
+        "R=$(/usr/local/bin/ldvs 2>/dev/null | grep -E '^%s,' | head -1 | cut -d, -f2); "
+        "[ \"$R\" = \"$V\" ] || { echo DV_RESTORE_READBACK_FAILED:$R; exit 37; }; "
+        "rm -f %s; echo AUTOSHIFT_RESTORED"
+    ) % (AUTO_SHIFT_ORIG, AUTO_SHIFT_ORIG, AUTO_SHIFT_DV, AUTO_SHIFT_DV, AUTO_SHIFT_ORIG)
+    ok, o, e = ssh_ok(cmd, timeout=45)
+    return ok and "AUTOSHIFT_RESTORED" in (o or ""), (o or e).strip()
+
+
 PROFILE_FSD_CN = "fsd-cn"
 PROFILE_INTEL_30012 = "intel30012"
 PROFILE_AMD_30012 = "amd30012"
@@ -970,6 +1002,18 @@ def apply_lib(gid, restart=True):
         return {"ok": False, "all_skipped": True, "steps": steps, "skipped": skipped,
                 "msg": "本构建下本组没有可应用的补丁条目（全部安全跳过），已中止"}
 
+    if gid == "drivemodes":
+        # FEATURE_autoshiftDREnabled also triggers configuration processing;
+        # require the same no-restart guard used by EAP/A camera changes.
+        guard = status(["summon"])
+        summon = guard.get("groups", {}).get("summon", {}) if guard.get("ok") else {}
+        if summon.get("state") != "on" or not summon.get("mounted"):
+            return {"ok": False,
+                    "msg": "自动换挡未启用：请先启用并确认 summon‘配置变化不自动重启’补丁已挂载",
+                    "steps": [{"step": "summon 重启保护预检", "ok": False,
+                               "detail": "state=%s mounted=%s" % (summon.get("state"), summon.get("mounted"))}],
+                    "services": []}
+
     ok, det, _skipped = mcu_mod.xpin_off()
     steps.append({"step": "关闭 xpin", "ok": ok, "detail": det})
     if not ok:
@@ -1087,6 +1131,15 @@ def apply_lib(gid, restart=True):
         return {"ok": False, "msg": "回读字节不符，已中止（未挂载）", "steps": steps,
                 "checks": checks, "services": []}
 
+    if gid == "drivemodes":
+        dv_ok, dv_detail = _autoshift_apply()
+        steps.append({"step": "启用自动 D/R 换挡 DataValue 并回读", "ok": dv_ok,
+                      "detail": dv_detail})
+        if not dv_ok:
+            rollback = revert_lib(gid)
+            return {"ok": False, "msg": "自动换挡 DataValue 未生效，已回滚本组补丁",
+                    "steps": steps, "rollback": rollback, "services": []}
+
     for var in vars_:
         f = FILES[var]
         # 同一份副本（同 inode）已挂着就不叠层；挂着别的来源（旧 /var/car-menu / 已重建副本）
@@ -1101,9 +1154,15 @@ def apply_lib(gid, restart=True):
 
     if restart:
         for svc in sorted({FILES[v]["svc"] for v in vars_}):
-            ok, o, e = ssh_ok("sv restart %s 2>/dev/null || sv start %s 2>/dev/null; sleep 6; "
-                              "sv status %s 2>/dev/null | head -1" % (svc, svc, svc), timeout=90)
-            steps.append({"step": "重启 %s" % svc, "ok": ok, "detail": (o or e).strip()})
+            ok, o, e = ssh_ok(("sv restart %s 2>/dev/null || sv start %s 2>/dev/null; " % (svc, svc)) +
+                              mcu_mod._service_health_command(svc), timeout=90)
+            healthy = ok and mcu_mod._service_is_running(o)
+            steps.append({"step": "重启 %s" % svc, "ok": healthy,
+                          "detail": (o or e).strip() or "服务未报告 run 状态"})
+            if not healthy:
+                rollback = revert_lib(gid)
+                return {"ok": False, "msg": "%s 补丁后服务未稳定运行，已执行本组回滚" % svc,
+                        "steps": steps, "rollback": rollback, "services": _svcs()}
 
     _note_group(gid, True)
     msg = "已启用「%s」。车机重启后挂载失效，需回本页重跑。" % TITLES[gid]
@@ -1213,17 +1272,31 @@ def revert_lib(gid):
         steps.append({"step": "卸载并清理 %s" % var, "ok": uok and ok,
                       "detail": detail})
 
+    if gid == "drivemodes":
+        dv_ok, dv_detail = _autoshift_restore()
+        if not dv_ok and "NO_AUTOSHIFT_BACKUP" not in dv_detail:
+            steps.append({"step": "恢复自动 D/R 换挡原始 DataValue", "ok": False,
+                          "detail": dv_detail})
+        elif dv_ok:
+            steps.append({"step": "恢复自动 D/R 换挡原始 DataValue", "ok": True,
+                          "detail": dv_detail})
+
     for svc in sorted({FILES[v]["svc"] for v in vars_}):
-        ok, o, e = ssh_ok("sv restart %s 2>/dev/null || sv start %s 2>/dev/null; sleep 5; sv status %s 2>/dev/null | head -1"
-                          % (svc, svc, svc), timeout=90)
-        steps.append({"step": "重启 %s" % svc, "ok": ok, "detail": (o or e).strip()})
+        ok, o, e = ssh_ok(("sv restart %s 2>/dev/null || sv start %s 2>/dev/null; " % (svc, svc)) +
+                          mcu_mod._service_health_command(svc), timeout=90)
+        healthy = ok and mcu_mod._service_is_running(o)
+        steps.append({"step": "重启 %s" % svc, "ok": healthy,
+                      "detail": (o or e).strip() or "服务未报告稳定 run 状态"})
 
     if gid == "fullscreen":
         fok, fdet = set_fullscreen_cluster(False)
         steps.append({"step": "收回全屏 UI（GUI_clusterStateRequest）", "ok": fok, "detail": fdet})
 
     _note_group(gid, False)
-    return {"ok": True, "msg": "已回滚「%s」" % TITLES[gid], "steps": steps}
+    bad_steps = [x for x in steps if not x.get("ok", False)]
+    return {"ok": not bad_steps, "msg": "已回滚「%s」" % TITLES[gid] if not bad_steps
+            else "补丁字节已回滚，但有步骤失败：%s" % ", ".join(x["step"] for x in bad_steps),
+            "steps": steps}
 
 
 def set_fullscreen_cluster(expanded=True, retries=8):

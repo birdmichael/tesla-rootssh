@@ -202,7 +202,7 @@ internal static class PageMcu
         var pd = new Panel { Location = new Point(8, 20), Width = 1060, Height = 240 };
         gd.Controls.Add(pd);
 
-        var subD = Ui.Sub1("原理：不碰证书/.so，只把 VAPI_autopilot 写 Enhanced 并保持一组 EAP FEATURE_* 开关；"
+        var subD = Ui.Sub1("原理：非 AMD 300.12 需先启用 summon「配置变化不自动重启」并确认挂载；"
                          + "常驻 keepalive 每 5 秒核对写回（网关上报会回落 Basic），开机自启挂在 /home/tesla/fixip.sh 末尾。"
                          + "刻意不碰 FSD 专属开关（实测会 DAS_autopilotState=Unavailable）。");
         subD.Location = new Point(0, 0); subD.MaximumSize = new Size(1040, 0); pd.Controls.Add(subD);
@@ -608,7 +608,7 @@ internal static class PageMcu
         yield return ("theater", "剧场 / 全档位视频 / 剧场全屏 / 个性喇叭",
             "放开剧场可点与全档位视频播放、挡内剧场全屏按钮（符号定位，双构建通用）；Boombox 9 处双构建适配（fsd-cn 对应 ExternalSpeakerSettings / ExternalSoundDropdown 内站点，跳转距离按该构建布局修正）。");
         yield return ("drivemodes", "加速模式 / 牵引力控制 / TLSSC / 自动换挡 / AP 限速 / USS 十区",
-            "牵引力滑块 / TLSSC（GUI+VAPI）/ 自动换挡（GUI+VAPI）/ AP 限速 / USS 十区（符号/双构建表适配）；加速模式 4 处双构建适配，TLSSC 国家批准在 fsd-cn 为显式国家比较（无 1 字节位图），改 isStopsApprovedCountryCode 恒 true 覆盖 CN；USS 十区改回 RUBBERBAND_status 在 fsd-cn 原厂已满足，安全跳过。");
+            "牵引力滑块 / TLSSC（GUI+VAPI）/ 自动换挡（GUI+VAPI + FEATURE_autoshiftDREnabled，回滚恢复原值）/ AP 限速 / USS 十区（符号/双构建表适配）；自动换挡与 EAP/A 一样要求 summon 配置重启保护已挂载；加速模式 4 处双构建适配，TLSSC 国家批准在 fsd-cn 为显式国家比较（无 1 字节位图），改 isStopsApprovedCountryCode 恒 true 覆盖 CN；USS 十区改回 RUBBERBAND_status 在 fsd-cn 原厂已满足，安全跳过。");
         yield return ("drivemodes30012", "AMD 300.12 加速 / 牵引力 / TLSSC / 自动换挡 / AP / USS",
             "按 300.12 .dynsym 重定位的函数入口补丁；仅对 AMD 2026.26.300.12 构建使用。AP/USS 为候选入口。");
         yield return ("theater30012", "AMD 300.12 剧场 / 全档视频 / 挡内全屏 / Boombox",

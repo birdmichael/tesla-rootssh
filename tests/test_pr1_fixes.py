@@ -656,6 +656,8 @@ class TestWebcamFullAndApplyDeferred(unittest.TestCase):
                 return True, "created\n", ""
             if "/usr/local/bin/sdv" in cmd:
                 return True, "sdv_ok\n", ""
+            if "SERVICE_STABLE" in cmd:
+                return True, "run: ok: (pid 1) 1s\nrun: ok: (pid 1) 2s\nSERVICE_STABLE\n", ""
             if "sv status" in cmd or "sv stop" in cmd:
                 return True, "run: ok\n", ""
             if "mount --bind" in cmd:

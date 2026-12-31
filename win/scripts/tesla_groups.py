@@ -64,7 +64,7 @@ GROUPS = [
     {
         "id": 'drivemodes',
         "title": '加速模式 / 牵引力控制 / TLSSC / 自动换挡 / AP 限速 / USS 十区',
-        "desc": '牵引力滑块 / TLSSC（GUI+VAPI）/ 自动换挡（GUI+VAPI）/ AP 限速 / USS 十区（符号/双构建表适配）；加速模式 4 处双构建适配，TLSSC 国家批准在 fsd-cn 为显式国家比较（无 1 字节位图），改 isStopsApprovedCountryCode 恒 true 覆盖 CN；USS 十区改回 RUBBERBAND_status 在 fsd-cn 原厂已满足，安全跳过。',
+        "desc": '牵引力滑块 / TLSSC（GUI+VAPI）/ 自动换挡（GUI+VAPI + FEATURE_autoshiftDREnabled，回滚恢复原值）/ AP 限速 / USS 十区（符号/双构建表适配）；自动换挡与 EAP/A 一样要求 summon 配置重启保护已挂载；加速模式 4 处双构建适配，TLSSC 国家批准在 fsd-cn 为显式国家比较（无 1 字节位图），改 isStopsApprovedCountryCode 恒 true 覆盖 CN；USS 十区改回 RUBBERBAND_status 在 fsd-cn 原厂已满足，安全跳过。',
         "patches": [
             {"sub": '加速模式多档位（4 处）', "var": 'CG', "off": 66735133, "old": '0f85bd000000', "new": '909090909090', "per_build": {'fsd-cn': {'off': 60524606, 'old': '0f85bc000000', 'new': '909090909090'}}},
             {"sub": '加速模式多档位（4 处）', "var": 'CG', "off": 66735205, "old": 'e866303bfe', "new": 'e9e9020000', "per_build": {'fsd-cn': {'off': 60524678, 'old': 'e8559375fe', 'new': 'e9c7020000'}}},

@@ -70,6 +70,15 @@ class _FakeLibDevice:
             self.overlay[(var, off)] = data.hex()
         if "echo cleaned" in cmd:
             return True, "cleaned\n", ""
+        if "AUTOSHIFT_ENABLED" in cmd:
+            return True, "AUTOSHIFT_ENABLED\n", ""
+        if "AUTOSHIFT_RESTORED" in cmd:
+            return True, "AUTOSHIFT_RESTORED\n", ""
+        if "NO_AUTOSHIFT_BACKUP" in cmd:
+            return True, "NO_AUTOSHIFT_BACKUP\n", ""
+        if "SERVICE_STABLE" in cmd:
+            # runit 两次采样同 PID + 明确 run: 状态（上游 PR40 服务健康检查）
+            return True, ("run: ok: (pid 1) 1s\nrun: ok: (pid 1) 2s\nSERVICE_STABLE\n"), ""
         if "sv restart" in cmd or "sv status" in cmd or cmd.startswith("sv stop"):
             return True, "run: ok\n", ""
         if "mount --bind" in cmd:
@@ -995,6 +1004,8 @@ class TestPhase2DataAndProfiles(unittest.TestCase):
                     mock.patch.object(car_patch, "_probe", return_value=(bad, "")), \
                     mock.patch.object(car_patch, "_ensure_layout", return_value=(0, ["x"])) as me, \
                     mock.patch.object(car_patch, "ssh_ok", return_value=(True, "ok", "")), \
+                    mock.patch.object(car_patch, "status", return_value={
+                        "ok": True, "groups": {"summon": {"state": "on", "mounted": True}}}), \
                     mock.patch.object(car_patch.mcu_mod, "xpin_off", return_value=(True, "ok", [])):
                 res = car_patch.apply_lib(gid)
             self.assertTrue(me.called, gid)
@@ -1009,10 +1020,13 @@ class TestPhase2DataAndProfiles(unittest.TestCase):
         return f
 
     def _revert_ctx(self, dev):
+        # PR40：drivemodes 要求 summon 已启用且挂载（apply_lib 里的预检调 status(["summon"])）
+        ok_status = {"ok": True, "groups": {"summon": {"state": "on", "mounted": True}}}
         return [
             mock.patch.object(car_patch, "_layout", return_value={}),
             mock.patch.object(car_patch, "_probe", side_effect=dev.probe),
             mock.patch.object(car_patch, "ssh_ok", side_effect=dev.ssh),
+            mock.patch.object(car_patch, "status", return_value=ok_status),
             mock.patch.object(car_patch, "_enabled_groups_state", side_effect=dev.state),
             mock.patch.object(car_patch, "_refresh_profile",
                               side_effect=self._refresh_to(dev.profile)),

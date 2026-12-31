@@ -104,7 +104,8 @@ class TestRestoreCustomPlan(unittest.TestCase):
                                       or {"ok": True, "msg": "restarted", "steps": []})):
             res = restore.restore()
         self.assertTrue(res["ok"], res)
-        self.assertEqual(events[:2], [("apply", "theater", False), ("apply", "summon", False)])
+        # PR40/6b1914d：restore 固定把 summon 提前（drivemodes / EAP 都要求 summon 先挂载）
+        self.assertEqual(events[:2], [("apply", "summon", False), ("apply", "theater", False)])
         self.assertEqual(events[2], ("restart", ["qtcar", "qtcar-vehicle"]))
         self.assertEqual([e[0] for e in events], ["apply", "apply", "restart"])
 
