@@ -1394,11 +1394,11 @@ struct AllPlayView: View {
                 Text("仅适用于 Intel Atom MCU2。安装前请挂入 P 挡，并在①页确认 SSH 通道已连通。")
                 GroupBox {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text("每次检查和安装都会查询 main 最新成功构建的完整包。查询无需登录，下载新产物需要 GitHub CLI 登录。")
+                        Text("自动获取 AllPlay 最新正式版的完整包，无需登录 GitHub。安装前会复核版本和 SHA-256。")
                             .foregroundStyle(.secondary)
                         HStack(spacing: 10) {
-                            Button("刷新最新产物") {
-                                Task { await backend.allPlay("latest", message: "正在查询 GitHub Actions…") }
+                            Button("刷新最新版本") {
+                                Task { await backend.allPlay("latest", message: "正在查询 GitHub Releases…") }
                             }
                             Button("检查安装条件") {
                                 Task { await backend.allPlay("check", message: "正在校验安装包并检查车机…") }
@@ -1566,7 +1566,7 @@ struct ContentView: View {
                 case .allplay: AllPlayView(backend: backend)
                     .task {
                         if backend.apMsg.isEmpty {
-                            await backend.allPlay("latest", message: "正在查询 GitHub Actions…")
+                            await backend.allPlay("latest", message: "正在查询 GitHub Releases…")
                         }
                     }
                 }

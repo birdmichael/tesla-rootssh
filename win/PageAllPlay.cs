@@ -23,9 +23,9 @@ internal static class PageAllPlay
         Add(Ui.H1("AllPlay · 无线 CarPlay"));
         Add(Ui.Text("仅适用于 Intel Atom MCU2。安装前请挂入 P 挡，并在①页确认 SSH 通道已连通。"));
         Add(Ui.Group("Atom 2026.2.11 · full"));
-        Add(Ui.Sub1("每次检查和安装都会查询 main 最新成功构建的完整包。查询无需登录，下载新产物需要 GitHub CLI 登录。"));
+        Add(Ui.Sub1("自动获取 AllPlay 最新正式版的完整包，无需登录 GitHub。安装前会复核版本和 SHA-256。"));
         var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
-        var latest = Ui.Btn("刷新最新产物", 130);
+        var latest = Ui.Btn("刷新最新版本", 130);
         var check = Ui.Btn("检查安装条件", 150);
         var install = Ui.Primary("安装 / 更新", 150);
         install.Enabled = false;
@@ -35,7 +35,7 @@ internal static class PageAllPlay
         {
             ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical,
             BackColor = Ui.Card, ForeColor = Ui.Fg, Width = 880, Height = 125,
-            Text = "正在查询最新成功构建…"
+            Text = "正在查询最新正式版…"
         };
         Add(output);
         Add(Ui.Group("安装后如何生效"));
@@ -83,11 +83,11 @@ internal static class PageAllPlay
         {
             if (!panel.Visible || queried || !panel.IsHandleCreated) return;
             queried = true;
-            await Run("latest", "正在查询 GitHub Actions…");
+            await Run("latest", "正在查询 GitHub Releases…");
         }
         panel.HandleCreated += QueryOnFirstShow;
         panel.VisibleChanged += QueryOnFirstShow;
-        latest.Click += async (_, _) => await Run("latest", "正在查询 GitHub Actions…");
+        latest.Click += async (_, _) => await Run("latest", "正在查询 GitHub Releases…");
         check.Click += async (_, _) => await Run("check", "正在校验安装包并检查车机…");
         install.Click += async (_, _) =>
         {

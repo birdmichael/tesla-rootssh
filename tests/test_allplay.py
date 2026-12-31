@@ -9,18 +9,20 @@ import tarfile
 import tempfile
 import unittest
 from unittest import mock
-import zipfile
+import json
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "mac"))
 import allplay as ap
 
 SHA = "b" * 40
-NAME = ap.PREFIX + SHA
+NAME = ap.PREFIX + SHA + ".tar.gz"
+TAG = "atom-11-" + SHA[:10]
+URL = "https://github.com/%s/releases/download/%s/%s" % (ap.REPO, TAG, NAME)
 IDS = {key: str(i) * 40 for i, key in enumerate(ap.LIBS, 1)}
 
 
-def package(extra=None, bad_sum=False):
+def package(extra=None):
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w:gz") as tar:
         for path in sorted(ap.FILES):
@@ -34,53 +36,57 @@ def package(extra=None, bad_sum=False):
             tar.addfile(item, io.BytesIO(content))
         if extra:
             tar.addfile(extra)
-    digest = hashlib.sha256(data.getvalue()).hexdigest() if not bad_sum else "0" * 64
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as z:
-        z.writestr(NAME + ".tar.gz", data.getvalue())
-        z.writestr(NAME + ".tar.gz.sha256", digest + "  " + NAME + ".tar.gz\n")
-    raw = buf.getvalue()
-    return dict(name=NAME, id=22, run_id=11, expired=False, size_in_bytes=len(raw),
+    raw = data.getvalue()
+    return dict(name=NAME, id=22, tag=TAG, state="uploaded", size=len(raw),
+                browser_download_url=URL, checksum_url=URL + ".sha256",
                 digest="sha256:" + hashlib.sha256(raw).hexdigest()), raw
+
+
+def checksum(item):
+    return (item["digest"][7:] + "  " + item["name"] + "\n").encode()
 
 
 class PackageTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.cache = Path(temp.name) / "atom-full.zip"
+        self.cache = Path(temp.name) / "atom-full.tar.gz"
         patch = mock.patch.object(ap, "cache_file", return_value=self.cache)
         patch.start()
         self.addCleanup(patch.stop)
 
-    def test_main_build_only(self):
-        run = dict(id=11, event="push", head_repository={"full_name": ap.REPO},
-                   head_sha=SHA, head_branch="main", conclusion="success")
-        runs = {"workflow_runs": [dict(run, event="pull_request"), run]}
+    def test_latest_release_requires_matching_package_and_checksum(self):
         item, data = package()
         hosted = dict(item, name=NAME.replace("-full-", "-hosted-"))
-        with mock.patch.object(ap, "api", side_effect=[runs, {"artifacts": [hosted, item]}, data]):
+        sha = dict(name=NAME + ".sha256", size=145, state="uploaded",
+                   browser_download_url=URL + ".sha256")
+        release = dict(tag_name=TAG, draft=False, prerelease=False, assets=[hosted, item, sha])
+        with mock.patch.object(ap, "fetch", side_effect=[json.dumps(release), checksum(item), data]) as fetch:
             self.assertIn(SHA[:10], ap.run("verify")["msg"])
-        with mock.patch.object(ap, "api", side_effect=[runs, {"artifacts": [dict(item, expired=True)]}]):
-            with self.assertRaisesRegex(ValueError, "缺少"):
-                ap.latest()
+            self.assertEqual(fetch.call_args_list[0].args[0], "https://api.github.com/repos/" + ap.REPO + "/releases/latest")
+        for changes in (dict(draft=True), dict(prerelease=True), dict(assets=[hosted, sha]),
+                        dict(assets=[item]), dict(assets=[item, item, sha]),
+                        dict(assets=[dict(item, browser_download_url="https://example.org/foreign"), sha])):
+            with mock.patch.object(ap, "fetch", return_value=json.dumps(dict(release, **changes))):
+                with self.assertRaises(ValueError):
+                    ap.latest()
 
     def test_query_shows_artifact_without_download(self):
         item, _ = package()
-        with mock.patch.object(ap, "latest", return_value=item), mock.patch.object(ap, "api") as download:
-            self.assertIn(NAME + ".zip", ap.run("latest")["msg"])
+        with mock.patch.object(ap, "latest", return_value=item), mock.patch.object(ap, "fetch") as download:
+            self.assertIn(NAME, ap.run("latest")["msg"])
             download.assert_not_called()
 
     def test_cache_requires_current_metadata_and_matching_bytes(self):
         item, data = package()
         self.cache.write_bytes(b"old")
         with mock.patch.object(ap, "latest", return_value=item) as lookup, \
-                mock.patch.object(ap, "api", return_value=data) as download:
+                mock.patch.object(ap, "fetch", side_effect=[checksum(item), data, checksum(item)]) as download:
             self.assertIn("已下载", ap.run("verify")["msg"])
             self.assertEqual(self.cache.read_bytes(), data)
             self.assertIn("缓存命中", ap.run("verify")["msg"])
             self.assertEqual(lookup.call_count, 2)
-            download.assert_called_once_with("artifacts/22/zip", binary=True)
+            self.assertEqual(download.call_args_list.count(mock.call(URL, ap.LIMIT)), 1)
             lookup.side_effect = ValueError("offline")
             with self.assertRaisesRegex(ValueError, "offline"):
                 ap.run("verify")
@@ -88,18 +94,17 @@ class PackageTests(unittest.TestCase):
     def test_invalid_download_never_replaces_cache(self):
         item, _ = package()
         self.cache.write_bytes(b"previous")
-        with mock.patch.object(ap, "latest", return_value=item), \
-                mock.patch.object(ap, "api", return_value=b"bad"):
-            with self.assertRaisesRegex(ValueError, "ZIP"):
-                ap.run("verify")
-        self.assertEqual(self.cache.read_bytes(), b"previous")
+        for replies in ([checksum(item), b"bad"], [b"wrong"]):
+            with mock.patch.object(ap, "latest", return_value=item), \
+                    mock.patch.object(ap, "fetch", side_effect=replies):
+                with self.assertRaisesRegex(ValueError, "校验"):
+                    ap.run("verify")
+            self.assertEqual(self.cache.read_bytes(), b"previous")
 
     def test_reject_damaged_or_unexpected_content(self):
         item, data = package()
-        with self.assertRaisesRegex(ValueError, "ZIP"):
-            ap.verify(item, data[:-1])
         with self.assertRaisesRegex(ValueError, "SHA-256"):
-            ap.verify(*package(bad_sum=True))
+            ap.verify(item, data[:-1])
         link = tarfile.TarInfo("allplay-tesla/identity")
         link.type = tarfile.SYMTYPE
         link.linkname = "/"
@@ -135,9 +140,9 @@ class InstallTests(unittest.TestCase):
         self.item, self.data = package()
         self.uploads = 0
         self.fault = ""
-        for obj, attr, kw in [(ap, "cache_file", {"return_value": self.root / "cache.zip"}),
+        for obj, attr, kw in [(ap, "cache_file", {"return_value": self.root / "cache.tar.gz"}),
                               (ap, "latest", {"return_value": self.item}),
-                              (ap, "api", {"return_value": self.data}),
+                              (ap, "fetch", {"side_effect": lambda url, limit: checksum(self.item) if url.endswith(".sha256") else self.data}),
                               (ap.model_manager, "_ssh_input", {"side_effect": self.local})]:
             patch = mock.patch.object(obj, attr, **kw)
             patch.start()
@@ -165,7 +170,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual((self.dest / ".rootssh-version").read_text().strip(), SHA)
         self.assertEqual(self.uploads, 1)
         self.assertEqual(ap.latest.call_count, 2)
-        ap.api.assert_called_once_with("artifacts/22/zip", binary=True)
+        self.assertEqual(ap.fetch.call_args_list.count(mock.call(URL, ap.LIMIT)), 1)
         self.assertFalse(self.home.exists())
 
     def existing(self):
@@ -208,9 +213,7 @@ class InstallTests(unittest.TestCase):
 
     def test_new_build_requires_confirmation(self):
         token = ap.run("check")["token"]
-        new_name = ap.PREFIX + "e" * 40
-        with mock.patch.object(ap, "latest", return_value=dict(self.item, name=new_name, digest="sha256:" + "a" * 64)), \
-                mock.patch.object(ap, "verify", return_value=(b"new release", IDS)):
+        with mock.patch.object(ap, "latest", return_value=dict(self.item, tag="atom-12-rebuilt")):
             with self.assertRaisesRegex(ValueError, "已变化"):
                 ap.run("install", token)
         self.assertEqual(self.uploads, 0)

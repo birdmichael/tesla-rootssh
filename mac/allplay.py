@@ -7,16 +7,15 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
-import shutil
-import subprocess
 import tarfile
 import tempfile
 from urllib.request import urlopen
-import zipfile
+from urllib.error import HTTPError
 
 import model_manager
 
 REPO = "birdmichael/allplay-tesla"
+LATEST = "https://api.github.com/repos/" + REPO + "/releases/latest"
 PREFIX = "bm-carplay-atom-2026.2.11-full-"
 LIMIT = 16 * 1024 * 1024
 PROFILE = "compatibility/2026.2.11/"
@@ -43,20 +42,20 @@ def require(condition, message):
 def cache_file():
     base = (Path(os.environ["LOCALAPPDATA"]) if os.name == "nt"
             else Path.home() / "Library/Caches")
-    return base / "TeslaRootSSH" / "AllPlay" / "atom-full.zip"
+    return base / "TeslaRootSSH" / "AllPlay" / "atom-full.tar.gz"
 
 
 def package_bytes(artifact):
-    # Never use a cached file until the current run has supplied its size and digest.
+    # Never use a cached file until the current release has supplied its size and digest.
     try:
         with cache_file().open("rb") as f:
             data = f.read(LIMIT + 1)
-        if (len(data) == artifact["size_in_bytes"] and
+        if (len(data) == artifact["size"] and
                 "sha256:" + hashlib.sha256(data).hexdigest() == artifact["digest"]):
             return data, True
     except OSError:
         pass
-    return api("artifacts/%d/zip" % artifact["id"], binary=True), False
+    return fetch(artifact["browser_download_url"], LIMIT), False
 
 
 def remember(data):
@@ -65,66 +64,54 @@ def remember(data):
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=path.parent) as folder:
-            temp = Path(folder) / "download.zip"
+            temp = Path(folder) / "download.tar.gz"
             temp.write_bytes(data)
             temp.replace(path)
     except OSError:
         pass
 
 
-def api(path, binary=False):
-    if not binary:
-        # GitHub exposes public run metadata without an account.
-        try:
-            with urlopen("https://api.github.com/repos/" + REPO + "/actions/" + path,
-                         timeout=20) as response:
-                return json.load(response)
-        except (OSError, ValueError) as exc:
-            raise ValueError("无法确认最新构建，请检查网络后重试。") from exc
-    # Finder-launched applications often lack the Homebrew directories in PATH.
-    gh = shutil.which("gh") or next((p for p in ("/opt/homebrew/bin/gh", "/usr/local/bin/gh")
-                                    if os.access(p, os.X_OK)), None)
-    require(gh, "下载新的 Actions 产物需安装 GitHub CLI（gh）并使用 gh auth login 登录。")
-    result = subprocess.run([gh, "api", "--hostname", "github.com",
-                             "repos/" + REPO + "/actions/" + path],
-                            stdin=subprocess.DEVNULL, capture_output=True, timeout=90,
-                            env=dict(os.environ, GH_PROMPT_DISABLED="1"))
-    require(result.returncode == 0, "访问 GitHub Actions 失败，请检查网络、gh 登录和构建是否已过期。")
-    return result.stdout
+def fetch(url, limit):
+    try:
+        with urlopen(url, timeout=60) as response:
+            require(response.geturl().startswith("https://"), "Release 下载地址无效。")
+            data = response.read(limit + 1)
+    except HTTPError as exc:
+        if exc.code == 404 and url == LATEST:
+            raise ValueError("AllPlay 尚未发布公开的正式 Release。") from exc
+        raise ValueError("GitHub Release 请求失败（HTTP %d），请稍后重试。" % exc.code) from exc
+    except OSError as exc:
+        raise ValueError("无法访问 GitHub Releases，请检查网络后重试。") from exc
+    require(len(data) <= limit, "Release 数据超过大小限制。")
+    return data
 
 
 def latest():
-    runs = api("workflows/build.yml/runs?branch=main&status=success&per_page=20")
-    run = next((r for r in runs["workflow_runs"]
-                if r["head_branch"] == "main" and r["conclusion"] == "success"
-                and r["event"] in ("push", "workflow_dispatch")
-                and r["head_repository"]["full_name"].lower() == REPO), None)
-    require(run, "main 暂无成功的 Build Atom 构建。")
-    sha = run["head_sha"]
-    require(re.fullmatch("[0-9a-f]{40}", sha), "构建提交号无效。")
-    items = api("runs/%d/artifacts" % run["id"])["artifacts"]
-    found = [a for a in items if a["name"] == PREFIX + sha and a["expired"] is False]
-    require(len(found) == 1, "最新构建缺少有效的 Atom full 包，请在 AllPlay 仓库重新运行 Build Atom。")
-    artifact = found[0]
-    require(0 < artifact["size_in_bytes"] <= LIMIT and
-            re.fullmatch("sha256:[0-9a-f]{64}", artifact.get("digest") or ""),
-            "构建包大小或 GitHub 摘要异常。")
-    return dict(artifact, run_id=run["id"])
+    release = json.loads(fetch(LATEST, 1024 * 1024))
+    tag = release.get("tag_name", "")
+    require(release.get("draft") is False and release.get("prerelease") is False
+            and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", tag), "未找到有效的正式 Release。")
+    assets = release["assets"]
+    packages = [a for a in assets if re.fullmatch(re.escape(PREFIX) + r"[0-9a-f]{40}\.tar\.gz", a["name"])]
+    require(len(packages) == 1, "最新 Release 缺少唯一的 Atom 2026.2.11 full 完整包。")
+    package = packages[0]
+    checksums = [a for a in assets if a["name"] == package["name"] + ".sha256"]
+    require(len(checksums) == 1, "最新 Release 缺少匹配的 SHA-256 校验文件。")
+    base = "https://github.com/%s/releases/download/%s/" % (REPO, tag)
+    for asset, limit in ((package, LIMIT), (checksums[0], 512)):
+        require(asset["state"] == "uploaded" and 0 < asset["size"] <= limit
+                and asset["browser_download_url"] == base + asset["name"],
+                "Release 文件状态、大小或来源异常。")
+    require(re.fullmatch("sha256:[0-9a-f]{64}", package.get("digest") or ""),
+            "Release 缺少有效的 SHA-256 摘要。")
+    return dict(package, tag=tag, checksum_url=checksums[0]["browser_download_url"])
 
 
 def verify(artifact, data):
-    require(len(data) == artifact["size_in_bytes"] and
+    require(len(data) == artifact["size"] and
             "sha256:" + hashlib.sha256(data).hexdigest() == artifact["digest"],
-            "GitHub ZIP 校验失败。")
-    name = artifact["name"] + ".tar.gz"
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        require(sorted(z.namelist()) == [name, name + ".sha256"] and
-                z.getinfo(name).file_size <= LIMIT and z.getinfo(name + ".sha256").file_size < 512,
-                "ZIP 文件清单异常。")
-        archive = z.read(name)
-        digest = hashlib.sha256(archive).hexdigest()
-        require(z.read(name + ".sha256").decode().split() == [digest, name],
-                "安装包 SHA-256 校验失败。")
+            "Release 安装包 SHA-256 校验失败。")
+    archive = data
 
     # Follow upstream tests/test_ci_package.py. Never extract an unchecked archive.
     expected = {"allplay-tesla/" + f for f in FILES}
@@ -276,19 +263,20 @@ def remote(cmd, data=b""):
 
 def run(action, expected=None):
     artifact = latest()
-    sha = artifact["name"][len(PREFIX):]
-    version = "Atom 2026.2.11 full  ·  %s  ·  构建 %d" % (sha[:10], artifact["run_id"])
+    sha = artifact["name"][len(PREFIX):-len(".tar.gz")]
+    version = "Atom 2026.2.11 full  ·  " + artifact["tag"]
     if action == "latest":
-        return {"msg": "最新成功构建  " + version + "\n" + artifact["name"] + ".zip" +
-                "\n%.2f MiB  ·  产物 %d  ·  SHA-256 %s…" %
-                (artifact["size_in_bytes"] / 1048576, artifact["id"], artifact["digest"][7:23])}
+        return {"msg": "最新 Release  " + version + "\n" + artifact["name"] +
+                "\n%.2f MiB  ·  SHA-256 %s…" % (artifact["size"] / 1048576, artifact["digest"][7:23])}
+    checksum = fetch(artifact["checksum_url"], 512).decode("ascii").split()
+    require(checksum == [artifact["digest"][7:], artifact["name"]], "Release 校验文件与摘要不符。")
     data, cached = package_bytes(artifact)
     archive, ids = verify(artifact, data)
     if not cached:
         remember(data)
     if action == "verify":
         return {"msg": version + ("（缓存命中）" if cached else "（已下载）") +
-                "已通过 ZIP、SHA-256、文件清单和 Build ID 清单校验。"}
+                "已通过 SHA-256、文件清单和 Build ID 清单校验。"}
 
     checks = "".join("check_lib %s %s\n" % (lib, ids[key]) for key, lib in LIBS.items())
     probe = PREFLIGHT + checks + TARGET
@@ -300,14 +288,14 @@ def run(action, expected=None):
             re.fullmatch("[0-9a-f-]{36}", boot) and status.get("IDENTITY") in ("yes", "no") and
             re.fullmatch("unknown|none|[0-9a-f]{40}", old), "车机检查返回不完整。")
     identity = status["IDENTITY"] == "yes"
-    token = hashlib.sha256(json.dumps([artifact["run_id"], artifact["id"], artifact["digest"], status], sort_keys=True).encode()).hexdigest()
+    token = hashlib.sha256(json.dumps([artifact["tag"], artifact["id"], artifact["digest"], status], sort_keys=True).encode()).hexdigest()
     if action == "check":
         label = {"none": "未安装", "unknown": "未记录版本"}.get(old, old[:10])
         message = "%s\n三项 Build ID 匹配，目标目录为 %s（%s）。" % (version, dest, label)
         message += "\n" + ("已检测到两份身份文件。" if identity else "缺少授权 MFi 身份文件，安装后暂不能配对。")
         return {"msg": message, "token": token}
 
-    require(action == "install" and expected == token, "构建或车机状态已变化，请重新检查并确认。")
+    require(action == "install" and expected == token, "Release 或车机状态已变化，请重新检查并确认。")
     params = "version=%s\ndigest=%s\nexpected_boot=%s\nexpected_dest=%s\n" % (
         sha, hashlib.sha256(archive).hexdigest(), boot, dest)
     params += "expected_old=%s\nexpected_identity=%s\n" % (old, status["IDENTITY"])
@@ -328,8 +316,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         result = dict(run(args.action, args.token), ok=True)
-    except subprocess.TimeoutExpired:
-        result = {"ok": False, "msg": "GitHub 请求超时，请检查网络后重试。"}
     except Exception as exc:
         result = {"ok": False, "msg": str(exc) or "无法识别构建包或车机状态。"}
     print(json.dumps(result, ensure_ascii=False))
