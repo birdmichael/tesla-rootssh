@@ -29,7 +29,7 @@ mkdir -p "$SCRIPTS"
 cp agent_server.py rev_ssh_server.py fixip.template.sh a.sh \
    usbdisk.py netinfo.py make_fixip.py ssh_keys.py make_usb.py car_config.py catalog.tsv \
    mcu_mod.py qtcarserver.py car_patch.py tesla_groups.py \
-   sr_enhance.py lane_smooth_data.py model_manager.py \
+   sr_enhance.py lane_smooth_data.py model_manager.py allplay.py \
    eap_mod.py restore.py boot_restore.py trs_state.py lvm_usb.py usb_mode_switch.py "$SCRIPTS/"
 cp -R mcu2 "$SCRIPTS/"
 cp -R ssh "$SCRIPTS/"

@@ -173,11 +173,11 @@ class TestSync0556f92MergeResolution(unittest.TestCase):
 
     def test_readme_documents_pages_and_restore_scope(self):
         md = _read(README)
-        self.assertIn("## 七个页面", md)
-        pages = md.split("## 七个页面", 1)[1].split("\n## ", 1)[0]
-        for number, title in zip("①②③④⑤⑥⑦", (
+        self.assertIn("## 八个页面", md)
+        pages = md.split("## 八个页面", 1)[1].split("\n## ", 1)[0]
+        for number, title in zip("①②③④⑤⑥⑦⑧", (
                 "U 盘 / SSH 通道", "车机配置开关", "自定义命令", "文件管理",
-                "AI 帮改", "车机补丁", "车辆模型 / 全屏")):
+                "AI 帮改", "车机补丁", "车辆模型 / 全屏", "AllPlay")):
             self.assertIn(f"| {number} {title} |", pages)
         self.assertIn("MCU2-Model-Manager", md)
         self.assertIn("TRSBAK6", md)

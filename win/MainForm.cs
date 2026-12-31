@@ -28,9 +28,10 @@ public class MainForm : Form
         tabs.TabPages.Add(Wrap("⑤ AI 帮改", PageAI.Build()));
         tabs.TabPages.Add(Wrap("⑥ 车机补丁", PageMcu.Build()));
         tabs.TabPages.Add(Wrap("⑦ 车辆模型 / 全屏", PageModelManager.Build()));
+        tabs.TabPages.Add(Wrap("⑧ AllPlay", PageAllPlay.Build()));
         Controls.Add(tabs);
 
-        // TRS_PAGE=1..7 指定启动页（调试/截图用，同 macOS 版 ROOTSSH_PAGE）
+        // TRS_PAGE=1..8 指定启动页（调试/截图用，同 macOS 版 ROOTSSH_PAGE）
         var env = Environment.GetEnvironmentVariable("TRS_PAGE");
         if (int.TryParse(env, out var pi) && pi >= 1 && pi <= tabs.TabPages.Count)
             tabs.SelectedIndex = pi - 1;

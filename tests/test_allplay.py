@@ -1,0 +1,202 @@
+"""Offline checks for the AllPlay installer, including the staging shell in a sandbox."""
+import hashlib
+import io
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest import mock
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "mac"))
+import allplay as ap
+
+SHA = "b" * 40
+NAME = ap.PREFIX + SHA
+IDS = {key: str(i) * 40 for i, key in enumerate(ap.LIBS, 1)}
+
+
+def package(extra=None, bad_sum=False):
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz") as tar:
+        for path in sorted(ap.FILES):
+            item = tarfile.TarInfo("allplay-tesla/" + path)
+            content = b"sample"
+            if path == ap.PROFILE + "qtcar.buildids":
+                content = "".join("ALLPLAY_QTCAR_%s_BUILD_ID=%s\n" % pair
+                                  for pair in IDS.items()).encode()
+            item.size = len(content)
+            item.mode = 0o755 if path in ap.PROGRAMS else 0o644
+            tar.addfile(item, io.BytesIO(content))
+        if extra:
+            tar.addfile(extra)
+    digest = hashlib.sha256(data.getvalue()).hexdigest() if not bad_sum else "0" * 64
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(NAME + ".tar.gz", data.getvalue())
+        z.writestr(NAME + ".tar.gz.sha256", digest + "  " + NAME + ".tar.gz\n")
+    raw = buf.getvalue()
+    return dict(name=NAME, id=22, expired=False, size_in_bytes=len(raw),
+                digest="sha256:" + hashlib.sha256(raw).hexdigest()), raw
+
+
+class PackageTests(unittest.TestCase):
+    def test_main_build_only(self):
+        run = dict(id=11, event="push", head_repository={"full_name": ap.REPO},
+                   head_sha=SHA, head_branch="main", conclusion="success")
+        runs = {"workflow_runs": [dict(run, event="pull_request"), run]}
+        item, data = package()
+        hosted = dict(item, name=NAME.replace("-full-", "-hosted-"))
+        with mock.patch.object(ap, "api", side_effect=[runs, {"artifacts": [hosted, item]}, data]):
+            self.assertIn(SHA[:10], ap.run("verify")["msg"])
+        with mock.patch.object(ap, "api", side_effect=[runs, {"artifacts": [dict(item, expired=True)]}]):
+            with self.assertRaisesRegex(ValueError, "缺少"):
+                ap.latest()
+
+    def test_reject_damaged_or_unexpected_content(self):
+        item, data = package()
+        with self.assertRaisesRegex(ValueError, "ZIP"):
+            ap.verify(item, data[:-1])
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            ap.verify(*package(bad_sum=True))
+        link = tarfile.TarInfo("allplay-tesla/identity")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "/"
+        for extra in (link, tarfile.TarInfo("../x")):
+            with self.assertRaisesRegex(ValueError, "文件或权限"):
+                ap.verify(*package(extra=extra))
+
+    def test_both_platforms(self):
+        self.assertEqual((ROOT / "mac/allplay.py").read_bytes(),
+                         (ROOT / "win/scripts/allplay.py").read_bytes())
+        for name in ("mac/build.sh", "mac/app/RootSSH/main.swift", "win/PageAllPlay.cs"):
+            self.assertIn("allplay.py", (ROOT / name).read_text())
+
+
+@unittest.skipUnless(Path("/bin/sh").is_file() and shutil.which("sha256sum"), "requires sh and sha256sum")
+class InstallTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.home = self.root / "home"
+        self.dest = self.root / "tmp/allplay-tesla"
+        self.dest.parent.mkdir()
+        (self.root / "pid").write_text("42")
+        (self.root / "cpu").write_text("model name : Intel(R) Atom(TM)")
+        (self.root / "boot").write_text("ab000000-0000-0000-0000-000000000000")
+        maps = []
+        for key, name in ap.LIBS.items():
+            file = self.root / (name + ".so.1")
+            file.write_bytes(bytes.fromhex("7f454c4602010000040000001400000003000000474e5500" + IDS[key]))
+            maps.append("0-1 r-xp 00 00:00 1 " + str(file))
+        (self.root / "maps").write_text("\n".join(maps))
+        self.item, self.data = package()
+        self.uploads = 0
+        self.fault = ""
+        for obj, attr, kw in [(ap, "latest", {"return_value": self.item}),
+                              (ap, "api", {"return_value": self.data}),
+                              (ap.model_manager, "_ssh_input", {"side_effect": self.local})]:
+            patch = mock.patch.object(obj, attr, **kw)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def local(self, cmd, data, timeout):
+        self.uploads += bool(data)
+        for path, name in [("/proc/cpuinfo", "cpu"), ("/run/service/qtcar/qtcar.pid", "pid"),
+                           ("/proc/$pid/maps", "maps"), ("/proc/sys/kernel/random/boot_id", "boot"),
+                           ("/home/allplay-tesla", "home"), ("/tmp/allplay-tesla", "tmp/allplay-tesla")]:
+            cmd = cmd.replace(path, str(self.root / name))
+        cmd = 'uname() { echo x86_64; }; pgrep() { return 1; };\n' + self.fault + cmd
+        p = subprocess.run(["/bin/sh", "-c", cmd], input=data, capture_output=True,
+                           cwd=self.root, timeout=timeout)
+        out = p.stdout.replace(str(self.home).encode(), b"/home/allplay-tesla")
+        out = out.replace(str(self.dest).encode(), b"/tmp/allplay-tesla")
+        return p.returncode, out, p.stderr
+
+    def test_first_install(self):
+        check = ap.run("check")
+        self.assertIn("缺少授权", check["msg"])
+        self.assertFalse(self.dest.exists())
+        result = ap.run("install", check["token"])
+        self.assertIn("尚未启动", result["msg"])
+        self.assertEqual((self.dest / ".rootssh-version").read_text().strip(), SHA)
+        self.assertEqual(self.uploads, 1)
+        self.assertFalse(self.home.exists())
+
+    def existing(self):
+        self.home.mkdir()
+        (self.home / "autostart.sh").write_text("SOURCE=/home/allplay-tesla/live")
+        live = self.home / "live"
+        (live / "bin").mkdir(parents=True)
+        (live / "restart_media.sh").write_text("old")
+        (live / "bin/allplay-rootd").write_text("old")
+        for folder in ("phone-state", "identity", "wired-pair"):
+            (live / folder).mkdir()
+            (live / folder / "keep").write_text("data")
+        return live
+
+    def test_persistent_backup(self):
+        live = self.existing()
+        result = ap.run("install", ap.run("check")["token"])
+        backup, = self.home.glob(".allplay.*/previous")
+        self.assertIn("previous", result["msg"])
+        self.assertEqual((backup / "bin/allplay-rootd").read_text(), "old")
+        self.assertEqual((live / "bin/allplay-rootd").read_text(), "sample")
+        for folder in ("phone-state", "identity", "wired-pair"):
+            self.assertEqual((live / folder / "keep").read_text(), "data")
+        self.assertFalse(self.dest.exists())
+
+    def test_failed_switch_restores_original(self):
+        live = self.existing()
+        self.fault = 'mv() { case "$1" in */allplay-tesla) return 1;; esac; command mv "$@"; }\n'
+        with self.assertRaisesRegex(ValueError, "切换失败"):
+            ap.run("install", ap.run("check")["token"])
+        self.assertEqual((live / "bin/allplay-rootd").read_text(), "old")
+        self.assertFalse((self.home / ".rootssh-allplay.lock").exists())
+
+    def test_refuse_changed_boot(self):
+        token = ap.run("check")["token"]
+        (self.root / "boot").write_text("c" * 36)
+        with self.assertRaisesRegex(ValueError, "已变化"):
+            ap.run("install", token)
+        self.assertEqual(self.uploads, 0)
+
+    def test_new_build_requires_confirmation(self):
+        token = ap.run("check")["token"]
+        new_name = ap.PREFIX + "e" * 40
+        with mock.patch.object(ap, "latest", return_value=dict(self.item, name=new_name, digest="sha256:" + "a" * 64)), \
+                mock.patch.object(ap, "verify", return_value=(b"new release", IDS)):
+            with self.assertRaisesRegex(ValueError, "已变化"):
+                ap.run("install", token)
+        self.assertEqual(self.uploads, 0)
+
+    def test_refuse_unknown_layout_and_running_tmp(self):
+        self.fault = "pgrep() { return 0; }\n"
+        with self.assertRaisesRegex(ValueError, "正在使用"):
+            ap.run("check")
+        self.existing()
+        (self.home / "autostart.sh").write_text("# /home/allplay-tesla/live\necho alive")
+        with self.assertRaisesRegex(ValueError, "布局不受支持"):
+            ap.run("check")
+
+    def test_remote_checksum_failure_keeps_live(self):
+        live = self.existing()
+        self.fault = "sha256sum() { echo bad; }\n"
+        with self.assertRaisesRegex(ValueError, "车机端安装包校验失败"):
+            ap.run("install", ap.run("check")["token"])
+        self.assertEqual((live / "bin/allplay-rootd").read_text(), "old")
+        self.assertFalse(list(self.home.glob(".allplay.*")))
+
+    def test_incompatible_library_and_cpu(self):
+        (self.root / "libQtCore.so.1").write_bytes(b"wrong")
+        with self.assertRaisesRegex(ValueError, "libQtCore"):
+            ap.run("check")
+        (self.root / "cpu").write_text("AMD")
+        with self.assertRaisesRegex(ValueError, "Intel Atom"):
+            ap.run("check")
+        self.assertEqual(self.uploads, 0)

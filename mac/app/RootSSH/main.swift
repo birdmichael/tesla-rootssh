@@ -170,6 +170,10 @@ final class Backend: ObservableObject {
     @Published var mmMsg = "点「读取现状」查看车辆模型与全屏 UI 状态"
     @Published var mmBusy = false
 
+    @Published var apBusy = false
+    @Published var apToken = ""
+    @Published var apMsg = "查看最新版无需连接车机。检查安装条件后可确认安装。"
+
     // EAP 无模块（eap_mod.py：sdv VAPI_autopilot=2 + keepalive + 开机自启）
     @Published var eapStatus: [String: Any] = [:]
     @Published var eapMsg = "点「读取现状」查看 EAP keepalive 状态"
@@ -1394,9 +1398,73 @@ extension Backend {
     }
 }
 
+// MARK: - ⑧ AllPlay
+extension Backend {
+    func allPlay(_ action: String, message: String) async {
+        guard !apBusy else { return }
+        let args = action == "install" ? [action, apToken] : [action]
+        apToken = ""
+        apBusy = true
+        apMsg = message
+        defer { apBusy = false }
+        let (code, output) = await pyScript("allplay.py", args)
+        guard let result = try? JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any],
+              let msg = result["msg"] as? String else {
+            apMsg = "无法读取检查结果。请确认应用已完整打包。"
+            return
+        }
+        apMsg = msg
+        if action == "check", code == 0, result["ok"] as? Bool == true {
+            apToken = result["token"] as? String ?? ""
+        }
+    }
+}
+
+struct AllPlayView: View {
+    @ObservedObject var backend: Backend
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("AllPlay · 无线 CarPlay").font(.largeTitle).bold()
+                Text("仅适用于 Intel Atom MCU2。安装前请挂入 P 挡，并在①页确认 SSH 通道已连通。")
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("从 birdmichael/allplay-tesla 的 main 分支获取最新成功构建。请先安装并登录 GitHub CLI（gh）。")
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 10) {
+                            Button("查看最新版") {
+                                Task { await backend.allPlay("latest", message: "正在查询 GitHub Actions…") }
+                            }
+                            Button("检查安装条件") {
+                                Task { await backend.allPlay("check", message: "正在下载、校验安装包并检查车机…") }
+                            }
+                            Button("安装 / 更新") {
+                                guard backend.confirmDedicated(title: "确认已安全驻车并安装 AllPlay？",
+                                    text: backend.apMsg + "\n\n将备份已有目录并切换程序文件。安装后不会自动启动服务。",
+                                    okTitle: "确认安装") else { return }
+                                Task { await backend.allPlay("install", message: "正在复核版本、备份并安装…") }
+                            }.buttonStyle(.borderedProminent).disabled(backend.apToken.isEmpty)
+                            if backend.apBusy { ProgressView().controlSize(.small) }
+                        }.disabled(backend.apBusy)
+                        Text(backend.apMsg).textSelection(.enabled).lineSpacing(5)
+                            .frame(maxWidth: .infinity, minHeight: 86, alignment: .topLeading)
+                            .padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                    }.padding(10)
+                } label: { Label("Atom 2026.2.11 · full", systemImage: "shippingbox") }
+                Text("安装后如何生效").font(.headline)
+                Text("首次安装写入 /tmp/allplay-tesla，重启后失效。已有受支持的自启安装会更新持久副本，下次按原方式启动时生效。安装包不含 MFi 身份文件。")
+                Text("上游启动流程可能重启中控和蓝牙、屏蔽 OTA，并向 U 盘写入诊断数据。启动前请阅读项目说明。")
+                    .foregroundStyle(.secondary)
+                Link("查看 AllPlay 安装与使用说明", destination: URL(string: "https://github.com/birdmichael/allplay-tesla")!)
+            }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
 // MARK: - 页签
 enum Page: String, CaseIterable, Identifiable {
-    case home, config, cmd, files, ai, mcu, model
+    case home, config, cmd, files, ai, mcu, model, allplay
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -1407,6 +1475,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .ai:     return "AI 帮改"
         case .mcu:    return "车机补丁"
         case .model:  return "车辆模型 / 全屏"
+        case .allplay: return "AllPlay"
         }
     }
     var num: String {
@@ -1414,6 +1483,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .home: return "①"; case .config: return "②"; case .cmd: return "③"
         case .files: return "④"; case .ai: return "⑤"; case .mcu: return "⑥"
         case .model: return "⑦"
+        case .allplay: return "⑧"
         }
     }
     var icon: String {
@@ -1425,6 +1495,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .ai:     return "sparkles"
         case .mcu:    return "video.badge.checkmark"
         case .model:  return "car.fill"
+        case .allplay: return "carplay"
         }
     }
 }
@@ -1532,6 +1603,7 @@ struct ContentView: View {
                 case .ai:     AIView(backend: backend)
                 case .mcu:    MCUView(backend: backend)
                 case .model:  ModelManagerView(backend: backend)
+                case .allplay: AllPlayView(backend: backend)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
