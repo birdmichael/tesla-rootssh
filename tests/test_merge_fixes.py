@@ -672,7 +672,7 @@ class TestSync5e2e086(unittest.TestCase):
             if "echo stopped" in cmd:
                 return True, "stopped\n", ""
             if "echo restored" in cmd:
-                return True, "restored\n", ""
+                return True, "RESTORED VAPI_autopilot\nRESTORED FEATURE_dasLaneSupportSystemEnabled\nRESTORED FEATURE_dasDriveOnNavEnabled\nRESTORED FEATURE_dasDriveOnNavMapsOkay\nRESTORED FEATURE_enableTeslaLanePositionAlgo\nRESTORED FEATURE_useWayLaneProb\nRESTORED FEATURE_actuallySmartSummonEnabled\nRESTORED FEATURE_teslaAutoparkDisabled\nRESTORED VAPI_autopilotBase\nrestored\n", ""
             if "echo done" in cmd:
                 return True, "done\n", ""
             return True, "ok\n", ""

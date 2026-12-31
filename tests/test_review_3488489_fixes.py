@@ -201,7 +201,7 @@ class EapOldBackupCompatTests(unittest.TestCase):
             if "echo stopped" in cmd:
                 return True, "stopped\n", ""
             if "echo restored" in cmd:
-                return True, "restored\nMISSING VAPI_autopilotBase\n", ""
+                return True, "RESTORED VAPI_autopilot\nMISSING VAPI_autopilotBase\nrestored\n", ""
             if "echo done" in cmd:
                 return True, "done\n", ""
             return True, "ok\n", ""
@@ -221,7 +221,7 @@ class EapOldBackupCompatTests(unittest.TestCase):
             if "echo stopped" in cmd:
                 return True, "stopped\n", ""
             if "echo restored" in cmd:
-                return True, "restored\n", ""
+                return True, "RESTORED VAPI_autopilot\nRESTORED FEATURE_dasLaneSupportSystemEnabled\nrestored\n", ""
             if "echo done" in cmd:
                 return True, "done\n", ""
             return True, "ok\n", ""

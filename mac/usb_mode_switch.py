@@ -108,7 +108,13 @@ def dashcam(dev, yes):
     # 格式化后设备节点可能漂移：重新按卷名定位挂载点，并核对卷所属的整盘 == 目标盘。
     # mount 是「挂单个卷」的命令（传整盘设备不符合 diskutil 用法）；
     # 整盘挂载用 mountDisk（挂该盘所有可挂载卷），失败/已挂载再退回按卷名/设备节点挂。
-    okm, mout = run(['diskutil', 'mountDisk', dev], timeout=60)
+    # 挂载命令超时/异常也要捕获（磁盘已格式化，必须给出「格式化成功但挂载失败」的
+    # 结构化结果，不能抛 TimeoutExpired 让用户不知道走到哪一步）。
+    okm, mout = -1, ""
+    try:
+        okm, mout = run(['diskutil', 'mountDisk', dev], timeout=60)
+    except Exception as ex:
+        mout = "mountDisk 异常：%s" % ex
     vols = _volume_info('TESLA_DASH')
     mountpoint = vols.get('mountpoint') or ''
     if not (mountpoint and os.path.isdir(mountpoint)):
@@ -118,7 +124,11 @@ def dashcam(dev, yes):
                     ['diskutil', 'mount', '/Volumes/TESLA_DASH']):
             if not alt:
                 continue
-            rc2, o2 = run(alt, timeout=60)
+            try:
+                rc2, o2 = run(alt, timeout=60)
+            except Exception as ex:
+                mout = "mount 异常：%s" % ex
+                continue
             vols = _volume_info('TESLA_DASH')
             mountpoint = vols.get('mountpoint') or ''
             if rc2 == 0 and mountpoint and os.path.isdir(mountpoint):
@@ -126,7 +136,8 @@ def dashcam(dev, yes):
                 break
     if not mountpoint or not os.path.isdir(mountpoint):
         return _fail("格式化成功但挂载失败，未创建 TeslaCam 目录",
-                     mode='dashcam', device=dev, output=(out or mout)[-1500:])
+                     mode='dashcam', device=dev, formatted=True,
+                     output=(out or mout)[-1500:])
     # 确认卷确实挂在目标盘上（防止同名卷在别的盘上被误用）
     if not _volume_on_disk(vols, dev):
         return _fail("挂载点属于另一块磁盘，未创建 TeslaCam 目录",
@@ -172,20 +183,14 @@ def _whole_disk_key(dev):
 
 
 def _volume_on_disk(vols, dev):
-    """卷是否挂在目标整盘上：ParentWholeDisk 与 DeviceNode 都必须指向目标盘，
-    两者互相矛盾（如父盘 disk7、设备 disk9s1）或任一缺失都算「不是目标盘」。"""
+    """卷是否挂在目标整盘上：要求 ParentWholeDisk 与 DeviceNode 两个身份字段都存在
+    且都指向目标盘（任一缺失、或两者矛盾，如父盘 disk7 设备 disk9s1，都算不是目标盘）。"""
     want = _whole_disk_key(dev)
     if not want:
         return False
     pd = _whole_disk_key(vols.get('parent_device') or '')
     dn = _whole_disk_key(vols.get('device') or '')
-    if not pd and not dn:
-        return False
-    if pd and pd != want:
-        return False
-    if dn and dn != want:
-        return False
-    return (pd == want) or (dn == want)
+    return bool(pd == want and dn == want)
 
 
 def root(dev, ips, port, yes):

@@ -577,14 +577,24 @@ def revert():
     # 仅还原 EAP 管理的键（不碰其它 FEATURE_*，避免误冲用户/A区配置与超时）。
     # 旧版 original.properties 只记了当时管理的键（10 键）；后来新增的键（VAPI_autopilotBase）
     # 没有原值记录：这类键不盲写 "恢复"，而是单独报「未恢复项」。
+    # 逐项校验：值必须非空、sdv 写入成功（返回 0）才算该项已还原；最后一行没有换行符也要
+    # 处理；读不到/写失败的键都算未恢复，不允许「写失败仍报成功」。
     keys_case = "|".join(_all_eap_keys())
     restore_sh = (
-        "while IFS='=' read -r k v; do [ -n \"$k\" ] || continue; "
+        # 逐行读 k=v（兼容末行无换行：用 || [ -n "$k" ] 补读）
+        "while IFS='=' read -r k v || [ -n \"$k\" ]; do "
+        "[ -n \"$k\" ] || continue; "
         "case \"$k\" in %s) ;; *) continue ;; esac; "
+        # 空值：跳过（不算还原）
+        "if [ -z \"$v\" ]; then printf 'EMPTY %%s\\n' \"$k\"; continue; fi; "
         "if [ \"$k\" = VAPI_autopilot ]; then case \"$v\" in "
         "None) v=0;; Highway) v=1;; Basic) v=4;; Enhanced) v=2;; SelfDriving) v=3;; esac; fi; "
-        "%s \"$k\" \"$v\" >/dev/null 2>&1; done < %s; echo restored; "
-        "for want in %s; do grep -q \"^$want=\" %s || printf 'MISSING %%s\\n' \"$want\"; done"
+        "if %s \"$k\" \"$v\" >/dev/null 2>&1; then printf 'RESTORED %%s\\n' \"$k\"; "
+        "else printf 'FAILED %%s\\n' \"$k\"; fi; "
+        "done < %s; "
+        # 列出备份里没有出现的管理键（未恢复项）
+        "for want in %s; do grep -q \"^$want=\" %s || printf 'MISSING %%s\\n' \"$want\"; done; "
+        "echo restored"
         % (keys_case, SDV, EAP_ORIG, " ".join(_all_eap_keys()), EAP_ORIG))
     ok, o, e = ssh_ok(
         "if [ -f %s ] && [ -s %s ]; then %s; else echo no_orig; fi"
@@ -593,15 +603,31 @@ def revert():
     no_orig = "no_orig" in out_r
     missing_keys = [ln.split(" ", 1)[1].strip()
                     for ln in out_r.splitlines() if ln.startswith("MISSING ")]
+    failed_keys = [ln.split(" ", 1)[1].strip()
+                   for ln in out_r.splitlines() if ln.startswith("FAILED ")]
+    empty_keys = [ln.split(" ", 1)[1].strip()
+                  for ln in out_r.splitlines() if ln.startswith("EMPTY ")]
+    restored_keys = [ln.split(" ", 1)[1].strip()
+                     for ln in out_r.splitlines() if ln.startswith("RESTORED ")]
     det = (out_r or e or "").strip()
+    notes = []
     if missing_keys:
-        det = ("未恢复项（旧备份缺少原值，未写入）：%s；" % ", ".join(missing_keys)) + det
-    # 完全没有原始备份（文件不存在或为空）：没有任何原值可还原 → 该步判失败，
-    # 不清启用记录（后续追溯未恢复配置还要靠它），整体 revert 报未完全完成。
-    step_ok = bool(ok and not no_orig)
+        notes.append("未恢复项（旧备份缺少原值，未写入）：%s" % ", ".join(missing_keys))
+    if empty_keys:
+        notes.append("未恢复项（备份值为空）：%s" % ", ".join(empty_keys))
+    if failed_keys:
+        notes.append("写入失败：%s" % ", ".join(failed_keys))
+    if notes:
+        det = "；".join(notes) + "；" + det
+    # 该步成功的条件：SSH 成功、有备份、且没有任何键写入失败（至少成功还原一个键）。
+    # 完全没有原始备份（文件不存在或为空）→ 失败；备份里全是空值/无效键 → 也没有还原成功 → 失败。
     if no_orig:
         det = "没有原始备份 original.properties（不存在或为空），无法还原原值；" + det
-    steps.append({"step": "还原 original.properties 原值", "ok": step_ok, "detail": det[-300:]})
+    elif not restored_keys and not failed_keys:
+        det = "备份里没有可还原的 EAP 键；" + det
+    step_ok = bool(ok and not no_orig and not failed_keys and restored_keys)
+    steps.append({"step": "还原 original.properties 原值", "ok": step_ok,
+                  "detail": det[-300:]})
 
     hok, hdet = _remove_autostart_hook()
     steps.append({"step": "移除开机自启钩子", "ok": hok, "detail": hdet[:200]})
@@ -618,15 +644,22 @@ def revert():
 
     bad = [s for s in steps if not s["ok"]]
     if not bad:
+        # 清除启用记录也要看结果：写失败就报出来（旧记录还在，后续一键恢复判断会不准）
+        rec_ok = False
         try:
             import trs_state
-            trs_state.set_flag("eap", False)
+            rec_ok = bool(trs_state.set_flag("eap", False))
         except Exception:
-            pass
+            rec_ok = False
+        if not rec_ok:
+            steps.append({"step": "更新恢复记录（eap=false）", "ok": False,
+                          "detail": "状态记录写入失败：trs_state 不可用或写盘失败"})
+            bad = [s for s in steps if not s["ok"]]
     if bad:
         msg = "有步骤失败：%s" % ", ".join(s["step"] for s in bad)
-    elif missing_keys:
-        msg = "EAP keepalive 已停用；部分项目无原始备份未恢复：%s" % ", ".join(missing_keys)
+    elif missing_keys or empty_keys:
+        notrun = ", ".join(missing_keys + empty_keys)
+        msg = "EAP keepalive 已停用；部分项目无原始备份未恢复：%s" % notrun
     else:
         msg = "EAP keepalive 已停用并还原原值"
     return {"ok": not bad, "msg": msg, "steps": steps}

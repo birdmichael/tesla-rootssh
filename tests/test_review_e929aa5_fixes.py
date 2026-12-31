@@ -88,7 +88,7 @@ class EapRevertNoBackupTests(unittest.TestCase):
                     return True, "no_orig\n", ""
                 if orig_content == "":
                     return True, "no_orig\n", ""
-                return True, "restored\n", ""
+                return True, "RESTORED VAPI_autopilot\nRESTORED FEATURE_dasLaneSupportSystemEnabled\nRESTORED FEATURE_dasDriveOnNavEnabled\nRESTORED FEATURE_dasDriveOnNavMapsOkay\nRESTORED FEATURE_enableTeslaLanePositionAlgo\nRESTORED FEATURE_useWayLaneProb\nRESTORED FEATURE_actuallySmartSummonEnabled\nRESTORED FEATURE_teslaAutoparkDisabled\nRESTORED VAPI_autopilotBase\nrestored\n", ""
             return True, "ok\n", ""
         return fake_ssh
 
@@ -117,7 +117,7 @@ class EapRevertNoBackupTests(unittest.TestCase):
             if "echo stopped" in cmd:
                 return True, "stopped\n", ""
             if "original.properties" in cmd:
-                return True, "restored\n", ""
+                return True, "RESTORED VAPI_autopilot\nRESTORED FEATURE_dasLaneSupportSystemEnabled\nRESTORED FEATURE_dasDriveOnNavEnabled\nRESTORED FEATURE_dasDriveOnNavMapsOkay\nRESTORED FEATURE_enableTeslaLanePositionAlgo\nRESTORED FEATURE_useWayLaneProb\nRESTORED FEATURE_actuallySmartSummonEnabled\nRESTORED FEATURE_teslaAutoparkDisabled\nRESTORED VAPI_autopilotBase\nrestored\n", ""
             return True, "ok\n", ""
         with mock.patch.object(eap_mod, "tunnel_up", return_value=True), \
                 mock.patch.object(eap_mod, "ssh_ok", side_effect=fake_ssh), \
@@ -178,8 +178,8 @@ class VolumeOnDiskStrictTests(unittest.TestCase):
             ("disk7", "disk7s1", False),
             ("disk7", "disk9s1", False),   # 父盘不对
             ("disk9", "disk7s1", False),   # 设备节点不对
-            ("", "disk9s1", True),
-            ("disk9", "", True),
+            ("", "disk9s1", False),        # 缺父盘字段 → 不算目标盘
+            ("disk9", "", False),          # 缺设备节点字段 → 不算目标盘
             ("", "", False),
         ]
         for pd, dn, exp in cases:
