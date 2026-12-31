@@ -17,5 +17,6 @@
   <ItemGroup>
     <None Include="catalog.tsv" CopyToOutputDirectory="PreserveNewest" />
     <None Include="scripts\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\assets\allplay\*" Link="scripts\allplay\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

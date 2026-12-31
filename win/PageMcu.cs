@@ -564,11 +564,6 @@ internal static class PageMcu
             await RefreshCg(true);
             await RefreshSr(true);
             await RunEap("--status", "刷新状态…");
-            var mmHook = PageModelManager.RefreshHook;
-            if (mmHook != null)
-            {
-                try { await mmHook(); } catch { }
-            }
         };
 
         return root;

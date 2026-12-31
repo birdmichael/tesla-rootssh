@@ -5,17 +5,23 @@ import hashlib
 import io
 import json
 import os
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
 import tarfile
+from urllib.request import urlopen
 import zipfile
 
 import model_manager
 
 REPO = "birdmichael/allplay-tesla"
 PREFIX = "bm-carplay-atom-2026.2.11-full-"
+BUNDLED = {
+    "name": PREFIX + "a0ba56930f41a715f437a444222efabb8e06b73d",
+    "digest": "sha256:c2aea611217470c3e5f7aa372ac491b048215e30e157caab0e82bff5a6e5835f",
+    "size_in_bytes": 2162901,
+}
 LIMIT = 16 * 1024 * 1024
 PROFILE = "compatibility/2026.2.11/"
 LIBS = {
@@ -38,7 +44,31 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def bundled_zip():
+    root = Path(__file__).resolve().parent
+    # Packaged builds have a sibling resource directory. Source checkouts share assets.
+    folder = root / "allplay"
+    if not folder.is_dir():
+        for parent in (root.parent, root.parent.parent):
+            if (parent / "assets/allplay").is_dir():
+                folder = parent / "assets/allplay"
+                break
+    try:
+        with (folder / "atom-full.zip").open("rb") as f:
+            return f.read(LIMIT + 1)
+    except OSError as exc:
+        raise ValueError("内置安装包缺失或不可读，请重新安装完整应用。") from exc
+
+
 def api(path, binary=False):
+    if not binary:
+        # GitHub exposes public run metadata without an account.
+        try:
+            with urlopen("https://api.github.com/repos/" + REPO + "/actions/" + path,
+                         timeout=20) as response:
+                return json.load(response)
+        except (OSError, ValueError) as exc:
+            raise ValueError("无法查询在线版本，请检查网络或使用内置包。") from exc
     # Finder-launched applications often lack the Homebrew directories in PATH.
     gh = shutil.which("gh") or next((p for p in ("/opt/homebrew/bin/gh", "/usr/local/bin/gh")
                                     if os.access(p, os.X_OK)), None)
@@ -48,7 +78,7 @@ def api(path, binary=False):
                             stdin=subprocess.DEVNULL, capture_output=True, timeout=90,
                             env=dict(os.environ, GH_PROMPT_DISABLED="1"))
     require(result.returncode == 0, "访问 GitHub Actions 失败，请检查网络、gh 登录和构建是否已过期。")
-    return result.stdout if binary else json.loads(result.stdout)
+    return result.stdout
 
 
 def latest():
@@ -232,13 +262,16 @@ def remote(cmd, data=b""):
     return result
 
 
-def run(action, expected=None):
-    artifact = latest()
+def run(action, expected=None, online=False):
+    artifact = latest() if online or action == "latest" else BUNDLED
     sha = artifact["name"][len(PREFIX):]
     version = "Atom 2026.2.11 full  ·  " + sha[:10]
+    bundled = artifact["digest"] == BUNDLED["digest"]
     if action == "latest":
-        return {"msg": "最新成功构建  " + version}
-    data = api("artifacts/%d/zip" % artifact["id"], binary=True)
+        return {"msg": "最新成功构建  " + version +
+                ("（与内置包一致）" if bundled else "（与内置包不同）")}
+    version = ("内置包  " if bundled else "在线包  ") + version
+    data = bundled_zip() if bundled else api("artifacts/%d/zip" % artifact["id"], binary=True)
     archive, ids = verify(artifact, data)
     if action == "verify":
         return {"msg": version + " 已通过 ZIP、SHA-256、文件清单和 Build ID 清单校验。"}
@@ -278,9 +311,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("latest", "verify", "check", "install"))
     parser.add_argument("token", nargs="?")
+    parser.add_argument("--online", action="store_true")
     args = parser.parse_args()
     try:
-        result = dict(run(args.action, args.token), ok=True)
+        result = dict(run(args.action, args.token, args.online), ok=True)
     except subprocess.TimeoutExpired:
         result = {"ok": False, "msg": "GitHub 请求超时，请检查网络后重试。"}
     except Exception as exc:

@@ -1377,14 +1377,16 @@ class TestUiAndParity(unittest.TestCase):
         self.assertIn("Tailscale", cs)
         self.assertIn("600000", cs)
         self.assertIn("恢复自定义组件", cs)
-        self.assertIn("PageModelManager.RefreshHook", cs)
+        self.assertNotIn("PageModelManager.RefreshHook", cs)
         self.assertIn("补丁副本保留在 /home/tesla/car-menu", cs)
         self.assertNotIn("补丁副本在车机重启后失效", cs)
 
-    def test_win_model_manager_exposes_refresh_hook(self):
-        with open(os.path.join(ROOT, "win", "PageModelManager.cs"), encoding="utf-8") as f:
+    def test_win_allplay_replaces_model_tab(self):
+        with open(os.path.join(ROOT, "win", "MainForm.cs"), encoding="utf-8") as f:
             cs = f.read()
-        self.assertIn("RefreshHook", cs)
+        self.assertNotIn("PageModelManager", cs)
+        self.assertIn('Wrap("⑦ AllPlay", PageAllPlay.Build())', cs)
+        self.assertEqual(cs.count("tabs.TabPages.Add("), 7)
 
     def test_swift_note_text_updated(self):
         with open(os.path.join(MAC_DIR, "app", "RootSSH", "main.swift"),
@@ -1392,7 +1394,7 @@ class TestUiAndParity(unittest.TestCase):
             sw = f.read()
         self.assertIn("补丁副本保留在 /home/tesla/car-menu", sw)
         self.assertNotIn("补丁副本在车机重启后失效", sw)
-        self.assertIn("await mmRefresh()", sw)
+        self.assertNotIn("await mmRefresh()", sw)
 
 
 if __name__ == "__main__":

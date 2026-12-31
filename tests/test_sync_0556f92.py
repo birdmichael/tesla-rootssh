@@ -136,9 +136,9 @@ class TestSync0556f92MergeResolution(unittest.TestCase):
         self.assertIn('Label("2b. 300.12 车机 · LVM 触发盘（整盘 128 MiB，会清空 U 盘）"', sw)
         self.assertIn("--write-lvm", sw)
         self.assertIn("是 2026.26.300.12 → 用 2b 区", sw)
-        # 本地已有功能：车辆模型 / 全屏、EAP、本地 HTTP 8000 状态
-        self.assertIn("struct ModelManagerView: View", sw)
-        self.assertIn("case .model:  ModelManagerView(backend: backend)", sw)
+        # 本地已有功能：AllPlay、EAP、本地 HTTP 8000 状态
+        self.assertNotIn("ModelManagerView", sw)
+        self.assertIn("case .allplay: AllPlayView(backend: backend)", sw)
         self.assertIn("func eapApply() async", sw)
         self.assertIn("lsof -nP -iTCP:8000", sw)
         dw = _read(SWIFT_DISK)
@@ -173,11 +173,11 @@ class TestSync0556f92MergeResolution(unittest.TestCase):
 
     def test_readme_documents_pages_and_restore_scope(self):
         md = _read(README)
-        self.assertIn("## 八个页面", md)
-        pages = md.split("## 八个页面", 1)[1].split("\n## ", 1)[0]
-        for number, title in zip("①②③④⑤⑥⑦⑧", (
+        self.assertIn("## 七个页面", md)
+        pages = md.split("## 七个页面", 1)[1].split("\n## ", 1)[0]
+        for number, title in zip("①②③④⑤⑥⑦", (
                 "U 盘 / SSH 通道", "车机配置开关", "自定义命令", "文件管理",
-                "AI 帮改", "车机补丁", "车辆模型 / 全屏", "AllPlay")):
+                "AI 帮改", "车机补丁", "AllPlay")):
             self.assertIn(f"| {number} {title} |", pages)
         self.assertIn("MCU2-Model-Manager", md)
         self.assertIn("TRSBAK6", md)

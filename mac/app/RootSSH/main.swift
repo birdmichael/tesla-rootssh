@@ -165,14 +165,15 @@ final class Backend: ObservableObject {
     @Published var srBusy = false
     @Published var srSide = 2          // 路口鸟瞰门限：0 关 / 2 / 3
 
-    // MCU2-Model-Manager（车辆模型 / 全屏 UI）
-    @Published var mmStatus: [String: Any] = [:]
-    @Published var mmMsg = "点「读取现状」查看车辆模型与全屏 UI 状态"
-    @Published var mmBusy = false
-
+    @Published var apOnline = false {
+        didSet {
+            apToken = ""
+            apMsg = "请重新检查所选安装包。"
+        }
+    }
     @Published var apBusy = false
     @Published var apToken = ""
-    @Published var apMsg = "查看最新版无需连接车机。检查安装条件后可确认安装。"
+    @Published var apMsg = "内置包可离线使用。请先检查安装条件。"
 
     // EAP 无模块（eap_mod.py：sdv VAPI_autopilot=2 + keepalive + 开机自启）
     @Published var eapStatus: [String: Any] = [:]
@@ -1236,7 +1237,6 @@ extension Backend {
         await cgRefresh()
         await srRefresh()
         await eapRefresh()
-        await mmRefresh()
     }
 
     /// 拉车机上的 QtCarServer 到本机并重新定位补丁偏移（换固件后用）。
@@ -1368,41 +1368,12 @@ extension Backend {
     }
 }
 
-// MARK: - MCU2-Model-Manager（车辆模型 / 全屏 UI）
-extension Backend {
-    func mmRefresh() async {
-        guard !mmBusy else { return }
-        mmBusy = true
-        defer { mmBusy = false }
-        let (_, o) = await pyScript("model_manager.py", ["--status"])
-        guard let s = o.range(of: "{"),
-              let d = String(o[s.lowerBound...]).data(using: .utf8),
-              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
-            mmStatus = [:]
-            mmMsg = "读取车辆模型状态失败"
-            return
-        }
-        mmStatus = j
-        mmMsg = (j["msg"] as? String) ?? "（未返回状态）"
-    }
-
-    /// 执行 model_manager.py 的操作，然后刷新状态；保留操作结果文本。
-    func mmAction(_ args: [String], busy: String) async {
-        mmBusy = true
-        mmMsg = busy
-        let (_, o) = await pyScript("model_manager.py", args)
-        let result = Backend.mcuFriendly(o)
-        mmBusy = false
-        await mmRefresh()
-        mmMsg = result
-    }
-}
-
-// MARK: - ⑧ AllPlay
+// MARK: - ⑦ AllPlay
 extension Backend {
     func allPlay(_ action: String, message: String) async {
         guard !apBusy else { return }
-        let args = action == "install" ? [action, apToken] : [action]
+        var args = action == "install" ? [action, apToken] : [action]
+        if apOnline { args.append("--online") }
         apToken = ""
         apBusy = true
         apMsg = message
@@ -1430,14 +1401,16 @@ struct AllPlayView: View {
                 Text("仅适用于 Intel Atom MCU2。安装前请挂入 P 挡，并在①页确认 SSH 通道已连通。")
                 GroupBox {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text("从 birdmichael/allplay-tesla 的 main 分支获取最新成功构建。请先安装并登录 GitHub CLI（gh）。")
+                        Toggle("使用在线最新版", isOn: $backend.apOnline).disabled(backend.apBusy)
+                        Text(backend.apOnline ? "从 main 获取最新成功构建。下载未内置的新包需要登录 GitHub CLI。"
+                             : "默认直接使用随应用提供的完整包，无需联网或登录 GitHub。")
                             .foregroundStyle(.secondary)
                         HStack(spacing: 10) {
                             Button("查看最新版") {
                                 Task { await backend.allPlay("latest", message: "正在查询 GitHub Actions…") }
                             }
                             Button("检查安装条件") {
-                                Task { await backend.allPlay("check", message: "正在下载、校验安装包并检查车机…") }
+                                Task { await backend.allPlay("check", message: "正在校验安装包并检查车机…") }
                             }
                             Button("安装 / 更新") {
                                 guard backend.confirmDedicated(title: "确认已安全驻车并安装 AllPlay？",
@@ -1464,7 +1437,7 @@ struct AllPlayView: View {
 
 // MARK: - 页签
 enum Page: String, CaseIterable, Identifiable {
-    case home, config, cmd, files, ai, mcu, model, allplay
+    case home, config, cmd, files, ai, mcu, allplay
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -1474,7 +1447,6 @@ enum Page: String, CaseIterable, Identifiable {
         case .files:  return "文件管理"
         case .ai:     return "AI 帮改"
         case .mcu:    return "车机补丁"
-        case .model:  return "车辆模型 / 全屏"
         case .allplay: return "AllPlay"
         }
     }
@@ -1482,8 +1454,7 @@ enum Page: String, CaseIterable, Identifiable {
         switch self {
         case .home: return "①"; case .config: return "②"; case .cmd: return "③"
         case .files: return "④"; case .ai: return "⑤"; case .mcu: return "⑥"
-        case .model: return "⑦"
-        case .allplay: return "⑧"
+        case .allplay: return "⑦"
         }
     }
     var icon: String {
@@ -1494,7 +1465,6 @@ enum Page: String, CaseIterable, Identifiable {
         case .files:  return "folder"
         case .ai:     return "sparkles"
         case .mcu:    return "video.badge.checkmark"
-        case .model:  return "car.fill"
         case .allplay: return "carplay"
         }
     }
@@ -1602,7 +1572,6 @@ struct ContentView: View {
                 case .files:  FilesView(backend: backend)
                 case .ai:     AIView(backend: backend)
                 case .mcu:    MCUView(backend: backend)
-                case .model:  ModelManagerView(backend: backend)
                 case .allplay: AllPlayView(backend: backend)
                 }
             }
@@ -2700,152 +2669,6 @@ struct MCUView: View {
         if let sv = v as? NSScrollView { out.append(sv) }
         for c in v.subviews { out += _scrollViews(c) }
         return out
-    }
-}
-
-// MARK: - ⑦ 车辆模型 / 全屏 UI（MCU2-Model-Manager）
-struct ModelManagerView: View {
-    @ObservedObject var backend: Backend
-
-    private var s: [String: Any] { backend.mmStatus }
-    private var installed: Bool { s["installed"] as? Bool ?? false }
-    private var helper: Bool { s["helper"] as? Bool ?? false }
-    private var running: Bool { s["running"] as? Bool ?? false }
-    private var registered: Bool { s["registered"] as? Bool ?? false }
-    private var mounted: Bool { s["model_mounted"] as? Bool ?? false }
-    private var fsOn: Bool { s["fullscreen_runtime"] as? Bool ?? false }
-    private var fsKind: String { s["fullscreen_kind"] as? String ?? "unknown" }
-    private var fsOk: Bool { s["fullscreen_ok"] as? Bool ?? false }
-    private var arch: String { s["arch"] as? String ?? "" }
-    private var version: String { s["version"] as? String ?? "" }
-    private var active: String { s["active_model"] as? String ?? "" }
-    private var blocked: Bool { backend.mmBusy || !backend.tunnelUp }
-
-    private var fsKindLabel: String {
-        switch fsKind {
-        case "opens": return "支持 · 自动展开"
-        case "byhand": return "支持 · 需手动拖"
-        case "unsupported": return "当前固件未适配"
-        case "unknown": return "未读取"
-        default: return fsKind
-        }
-    }
-
-    private func chip(_ on: Bool, _ title: String) -> some View {
-        Text((on ? "● " : "○ ") + title)
-            .font(.caption).padding(.horizontal, 8).padding(.vertical, 4)
-            .background((on ? Color.green : Color.secondary).opacity(0.14),
-                        in: Capsule())
-            .foregroundStyle(on ? Color.green : Color.secondary)
-    }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("车辆模型 / 全屏 UI").font(.largeTitle).bold()
-                Text("集成 DooperJ/MCU2-Model-Manager v0.2.0（GPL-3.0）。"
-                     + "本页负责安装、启动、注册图标和全屏 UI 开关；"
-                     + "模型浏览、下载、预览、切换模型与自定义 GitHub/GitLab 订阅仓库，"
-                     + "请在车机应用栏打开「车辆模型」App 操作。")
-                    .font(.subheadline).foregroundStyle(.secondary)
-
-                GroupBox {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("适用：Tesla Model 3 · Intel MCU2（Atom A3950）· 中国区 2026.26.200.11 / 2025.45.32.1。"
-                             + "其他车型、芯片或固件未验证；AMD 车机不适用。前置：① 页 Root 完成且 SSH 隧道已连通。")
-                            .font(.caption).foregroundStyle(.secondary)
-
-                        HStack(spacing: 8) {
-                            chip(installed, "已安装")
-                            chip(helper, "全屏组件")
-                            chip(running, "进程运行中")
-                            chip(registered, "图标已注册")
-                            chip(mounted, "自定义模型")
-                            chip(fsOn, "全屏 UI 已开")
-                            Spacer()
-                            Button { Task { await backend.mmRefresh() } } label: {
-                                Label("读取现状", systemImage: "arrow.clockwise")
-                            }.disabled(backend.mmBusy)
-                        }
-
-                        HStack(spacing: 8) {
-                            Text("版本：\(version.isEmpty ? "未安装" : "v" + version)")
-                            Text("架构：\(arch.isEmpty ? "未知" : arch)")
-                            Text("全屏能力：\(fsKindLabel)")
-                            if !active.isEmpty { Text("当前模型：\(active)") }
-                            Spacer()
-                        }
-                        .font(.caption).foregroundStyle(.secondary)
-
-                        HStack(spacing: 10) {
-                            Button { Task { await backend.mmAction(["--install"],
-                                           busy: "正在上传并安装 MCU2-Model-Manager v0.2.0（约 4 MB）…") } } label: {
-                                Label("安装 / 更新 v0.2.0", systemImage: "square.and.arrow.down")
-                            }.buttonStyle(.borderedProminent)
-                             .disabled(blocked || (!arch.isEmpty && arch != "x86_64"))
-
-                            Button { Task { await backend.mmAction(["--start"], busy: "正在启动车辆模型进程…") } } label: {
-                                Label("启动应用", systemImage: "play.fill")
-                            }.disabled(blocked || !installed || running)
-
-                            Button { Task { await backend.mmAction(["--register"], busy: "正在注册图标并重启 QtCar，屏幕将黑约 10 秒…") } } label: {
-                                Label("注册到应用栏", systemImage: "app.badge")
-                            }.disabled(blocked || !installed || registered)
-
-                            Button { Task { await backend.mmAction(["--stop"], busy: "正在停止车辆模型进程…") } } label: {
-                                Label("停止应用", systemImage: "stop.fill")
-                            }.disabled(blocked || !installed || !running)
-
-                            if backend.mmBusy { ProgressView().controlSize(.small) }
-                            Spacer()
-                        }
-
-                        Divider()
-
-                        HStack(spacing: 10) {
-                            Button { Task { await backend.mmAction(["--fullscreen", fsOn ? "off" : "on"],
-                                           busy: fsOn ? "正在关闭全屏 UI…" : "正在开启全屏 UI…") } } label: {
-                                Label(fsOn ? "关闭全屏 UI" : "开启全屏 UI",
-                                      systemImage: fsOn ? "rectangle.compress.vertical" : "rectangle.expand.vertical")
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(blocked || !installed || !helper || (!fsOn && !registered) || !fsOk || fsKind == "unsupported" || fsKind == "unknown")
-
-                            Button { Task { await backend.mmAction(["--factory"], busy: "正在停止应用并恢复原厂 3D 模型…") } } label: {
-                                Label("恢复原厂模型", systemImage: "arrow.uturn.backward.circle")
-                            }.disabled(blocked || !installed || !helper || !mounted)
-
-                            Text("全屏为原生车辆模型可视区：2026.26 自动展开；2025.45 需手动拖左侧栏；挂挡行驶会自动收回。"
-                                 + "切换全屏时会短暂重启车辆模型进程，以同步它的状态。")
-                                .font(.caption2).foregroundStyle(.secondary)
-                            Spacer()
-                        }
-
-                        ScrollView {
-                            Text(backend.mmMsg)
-                                .font(.system(.caption, design: .monospaced))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                        }
-                        .frame(height: 150)
-                        .background(Color(nsColor: .textBackgroundColor),
-                                    in: RoundedRectangle(cornerRadius: 8))
-                    }.padding(6)
-                } label: { Label("MCU2-Model-Manager（车辆模型 / 全屏）", systemImage: "car.fill") }
-
-                Text("第一次安装后按顺序点「启动应用」→「注册到应用栏」；注册会重启 QtCar，必须停车操作。"
-                     + "车机重启后 Root 隧道、应用图标和进程都会复位：先重新插拔触发 U 盘拿到 Root，"
-                     + "再回本页点「启动应用」和「注册到应用栏」；已下载模型、订阅仓库和设置保留。"
-                     + "原生全屏是在 QtCar 运行内存里切换状态，不改写文件、不重启 QtCar；"
-                     + "只有切换模型和恢复原厂会 bind-mount ap_visualization.zip 并重启 apviz。"
-                     + "应用和模型来自第三方仓库，使用前请确认当前固件在 README 的已验证列表中。")
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
-            .padding(20)
-        }
-        .onAppear {
-            if backend.mmStatus.isEmpty { Task { await backend.mmRefresh() } }
-        }
     }
 }
 

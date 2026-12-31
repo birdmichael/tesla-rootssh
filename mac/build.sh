@@ -32,6 +32,7 @@ cp agent_server.py rev_ssh_server.py fixip.template.sh a.sh \
    sr_enhance.py lane_smooth_data.py model_manager.py allplay.py \
    eap_mod.py restore.py boot_restore.py trs_state.py lvm_usb.py usb_mode_switch.py "$SCRIPTS/"
 cp -R mcu2 "$SCRIPTS/"
+cp -R ../assets/allplay "$SCRIPTS/"
 cp -R ssh "$SCRIPTS/"
 chmod 600 "$SCRIPTS/ssh/id_tesla" "$SCRIPTS/ssh/id_rev" "$SCRIPTS/ssh/host_rev_key"
 cp -R lvm "$SCRIPTS/"
