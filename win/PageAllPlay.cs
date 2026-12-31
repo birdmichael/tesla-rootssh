@@ -23,12 +23,9 @@ internal static class PageAllPlay
         Add(Ui.H1("AllPlay · 无线 CarPlay"));
         Add(Ui.Text("仅适用于 Intel Atom MCU2。安装前请挂入 P 挡，并在①页确认 SSH 通道已连通。"));
         Add(Ui.Group("Atom 2026.2.11 · full"));
-        var online = new CheckBox { Text = "使用在线最新版", AutoSize = true, ForeColor = Ui.Fg };
-        Add(online);
-        var source = Ui.Sub1("默认直接使用随应用提供的完整包，无需联网或登录 GitHub。");
-        Add(source);
+        Add(Ui.Sub1("每次检查和安装都会查询 main 最新成功构建的完整包。查询无需登录，下载新产物需要 GitHub CLI 登录。"));
         var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
-        var latest = Ui.Btn("查看最新版", 130);
+        var latest = Ui.Btn("刷新最新产物", 130);
         var check = Ui.Btn("检查安装条件", 150);
         var install = Ui.Primary("安装 / 更新", 150);
         install.Enabled = false;
@@ -38,7 +35,7 @@ internal static class PageAllPlay
         {
             ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical,
             BackColor = Ui.Card, ForeColor = Ui.Fg, Width = 880, Height = 125,
-            Text = "内置包可离线使用。请先检查安装条件。"
+            Text = "正在查询最新成功构建…"
         };
         Add(output);
         Add(Ui.Group("安装后如何生效"));
@@ -54,21 +51,11 @@ internal static class PageAllPlay
         Add(docs);
 
         string token = "";
-        online.CheckedChanged += (_, _) =>
-        {
-            token = "";
-            install.Enabled = false;
-            output.Text = "请重新检查所选安装包。";
-            source.Text = online.Checked
-                ? "从 main 获取最新成功构建。下载未内置的新包需要登录 GitHub CLI。"
-                : "默认直接使用随应用提供的完整包，无需联网或登录 GitHub。";
-        };
         async Task Run(string action, string message)
         {
             var args = action == "install" ? $"install {token}" : action;
-            if (online.Checked) args += " --online";
             token = "";
-            online.Enabled = buttons.Enabled = install.Enabled = false;
+            buttons.Enabled = install.Enabled = false;
             output.Text = message;
             try
             {
@@ -87,10 +74,19 @@ internal static class PageAllPlay
             }
             finally
             {
-                online.Enabled = buttons.Enabled = true;
+                buttons.Enabled = true;
                 install.Enabled = token.Length > 0;
             }
         }
+        bool queried = false;
+        async void QueryOnFirstShow(object? sender, EventArgs e)
+        {
+            if (!panel.Visible || queried || !panel.IsHandleCreated) return;
+            queried = true;
+            await Run("latest", "正在查询 GitHub Actions…");
+        }
+        panel.HandleCreated += QueryOnFirstShow;
+        panel.VisibleChanged += QueryOnFirstShow;
         latest.Click += async (_, _) => await Run("latest", "正在查询 GitHub Actions…");
         check.Click += async (_, _) => await Run("check", "正在校验安装包并检查车机…");
         install.Click += async (_, _) =>

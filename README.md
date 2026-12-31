@@ -131,12 +131,12 @@ Tesla Root SSH 是一个面向 Windows 和 macOS 的中文桌面工具，用于�
 
 ## AllPlay 安装
 
-⑦ 页默认直接使用[内置的 Atom 完整包](assets/allplay/README.md)（`a0ba56930f`）。**无需 GitHub 账号、GitHub CLI 或互联网连接**。安装仍需连接车机。
+⑦ 页打开时查询 [Build Atom](https://github.com/birdmichael/allplay-tesla/actions/workflows/build.yml) 的 `main` 分支最新成功构建，列出对应提交、构建号、完整包文件名、大小和产物 ID。**刷新最新产物** 可重新查询，无需登录或连接车机。
 
-1. 安全驻车并挂入 P 挡，确认①页 SSH 通道已连通。点 **检查安装条件**，核对目录、版本及 MFi 文件状态。安装器校验内置 ZIP 摘要、压缩包 SHA-256 和文件清单，再检查 CPU 及 QtCar 加载的三个库的 Build ID。
-2. 点 **安装 / 更新** 并确认。程序复核构建和车机状态，在车机上暂存、校验、解包，然后切换目录。已有安装的 `identity/`、`phone-state/`、`wired-pair/` 会保留，旧目录备份位置显示在结果中。请妥善保管备份，其中可能包含私钥及配对数据。
+1. 安全驻车并挂入 P 挡，确认①页 SSH 通道已连通。点 **检查安装条件**。程序重新查询最新构建，选择提交号一致的 `2026.2.11-full` 产物，核对 ZIP 和压缩包 SHA-256、文件清单、CPU 及 QtCar 加载的三个库的 Build ID。
+2. 核对预览中的版本和目录，点 **安装 / 更新**。程序再次获取最新产物信息。如果构建、产物或车机状态已变化，需要重新确认。已有安装的 `identity/`、`phone-state/`、`wired-pair/` 会保留，旧目录备份位置显示在结果中。请妥善保管备份，其中可能包含私钥及配对数据。
 
-**在线更新可选。** 点 **查看最新版** 可匿名查询 [Build Atom](https://github.com/birdmichael/allplay-tesla/actions/workflows/build.yml) 的 `main` 分支最近成功构建。勾选 **使用在线最新版** 后，若摘要相同则直接使用内置包。仅下载不同的 Actions 产物时需要登录 GitHub CLI。上游产物保留 14 天，过期不影响内置包。
+应用不随包附带固定版本。首次下载新产物需使用已登录的 [GitHub CLI](https://cli.github.com/)。本地仅缓存一份校验通过的 ZIP。每次均先联网查询，只有文件大小和 SHA-256 与最新产物一致才复用缓存。查询失败、最新产物过期或缺少匹配的完整包时停止，不回退到旧版本。
 
 首次安装使用上游临时目录 `/tmp/allplay-tesla`，重启后失效。已有 `/home/allplay-tesla/autostart.sh` 使用 `live` 的完整安装只更新 `/home/allplay-tesla/live`，下次按原方式启动后生效。未知布局、正在运行的临时安装和不匹配的固件会被拒绝。
 

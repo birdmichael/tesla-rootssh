@@ -165,15 +165,9 @@ final class Backend: ObservableObject {
     @Published var srBusy = false
     @Published var srSide = 2          // 路口鸟瞰门限：0 关 / 2 / 3
 
-    @Published var apOnline = false {
-        didSet {
-            apToken = ""
-            apMsg = "请重新检查所选安装包。"
-        }
-    }
     @Published var apBusy = false
     @Published var apToken = ""
-    @Published var apMsg = "内置包可离线使用。请先检查安装条件。"
+    @Published var apMsg = ""
 
     // EAP 无模块（eap_mod.py：sdv VAPI_autopilot=2 + keepalive + 开机自启）
     @Published var eapStatus: [String: Any] = [:]
@@ -1372,8 +1366,7 @@ extension Backend {
 extension Backend {
     func allPlay(_ action: String, message: String) async {
         guard !apBusy else { return }
-        var args = action == "install" ? [action, apToken] : [action]
-        if apOnline { args.append("--online") }
+        let args = action == "install" ? [action, apToken] : [action]
         apToken = ""
         apBusy = true
         apMsg = message
@@ -1401,12 +1394,10 @@ struct AllPlayView: View {
                 Text("仅适用于 Intel Atom MCU2。安装前请挂入 P 挡，并在①页确认 SSH 通道已连通。")
                 GroupBox {
                     VStack(alignment: .leading, spacing: 14) {
-                        Toggle("使用在线最新版", isOn: $backend.apOnline).disabled(backend.apBusy)
-                        Text(backend.apOnline ? "从 main 获取最新成功构建。下载未内置的新包需要登录 GitHub CLI。"
-                             : "默认直接使用随应用提供的完整包，无需联网或登录 GitHub。")
+                        Text("每次检查和安装都会查询 main 最新成功构建的完整包。查询无需登录，下载新产物需要 GitHub CLI 登录。")
                             .foregroundStyle(.secondary)
                         HStack(spacing: 10) {
-                            Button("查看最新版") {
+                            Button("刷新最新产物") {
                                 Task { await backend.allPlay("latest", message: "正在查询 GitHub Actions…") }
                             }
                             Button("检查安装条件") {
@@ -1573,6 +1564,11 @@ struct ContentView: View {
                 case .ai:     AIView(backend: backend)
                 case .mcu:    MCUView(backend: backend)
                 case .allplay: AllPlayView(backend: backend)
+                    .task {
+                        if backend.apMsg.isEmpty {
+                            await backend.allPlay("latest", message: "正在查询 GitHub Actions…")
+                        }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

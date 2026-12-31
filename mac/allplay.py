@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
 from urllib.request import urlopen
 import zipfile
 
@@ -17,11 +18,6 @@ import model_manager
 
 REPO = "birdmichael/allplay-tesla"
 PREFIX = "bm-carplay-atom-2026.2.11-full-"
-BUNDLED = {
-    "name": PREFIX + "a0ba56930f41a715f437a444222efabb8e06b73d",
-    "digest": "sha256:c2aea611217470c3e5f7aa372ac491b048215e30e157caab0e82bff5a6e5835f",
-    "size_in_bytes": 2162901,
-}
 LIMIT = 16 * 1024 * 1024
 PROFILE = "compatibility/2026.2.11/"
 LIBS = {
@@ -44,20 +40,36 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def bundled_zip():
-    root = Path(__file__).resolve().parent
-    # Packaged builds have a sibling resource directory. Source checkouts share assets.
-    folder = root / "allplay"
-    if not folder.is_dir():
-        for parent in (root.parent, root.parent.parent):
-            if (parent / "assets/allplay").is_dir():
-                folder = parent / "assets/allplay"
-                break
+def cache_file():
+    base = (Path(os.environ["LOCALAPPDATA"]) if os.name == "nt"
+            else Path.home() / "Library/Caches")
+    return base / "TeslaRootSSH" / "AllPlay" / "atom-full.zip"
+
+
+def package_bytes(artifact):
+    # Never use a cached file until the current run has supplied its size and digest.
     try:
-        with (folder / "atom-full.zip").open("rb") as f:
-            return f.read(LIMIT + 1)
-    except OSError as exc:
-        raise ValueError("内置安装包缺失或不可读，请重新安装完整应用。") from exc
+        with cache_file().open("rb") as f:
+            data = f.read(LIMIT + 1)
+        if (len(data) == artifact["size_in_bytes"] and
+                "sha256:" + hashlib.sha256(data).hexdigest() == artifact["digest"]):
+            return data, True
+    except OSError:
+        pass
+    return api("artifacts/%d/zip" % artifact["id"], binary=True), False
+
+
+def remember(data):
+    # Keep only one verified artifact. A read-only cache must not block installation.
+    path = cache_file()
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+            temp = Path(folder) / "download.zip"
+            temp.write_bytes(data)
+            temp.replace(path)
+    except OSError:
+        pass
 
 
 def api(path, binary=False):
@@ -68,11 +80,11 @@ def api(path, binary=False):
                          timeout=20) as response:
                 return json.load(response)
         except (OSError, ValueError) as exc:
-            raise ValueError("无法查询在线版本，请检查网络或使用内置包。") from exc
+            raise ValueError("无法确认最新构建，请检查网络后重试。") from exc
     # Finder-launched applications often lack the Homebrew directories in PATH.
     gh = shutil.which("gh") or next((p for p in ("/opt/homebrew/bin/gh", "/usr/local/bin/gh")
                                     if os.access(p, os.X_OK)), None)
-    require(gh, "请先安装 GitHub CLI（gh）并用 gh auth login 登录 GitHub。")
+    require(gh, "下载新的 Actions 产物需安装 GitHub CLI（gh）并使用 gh auth login 登录。")
     result = subprocess.run([gh, "api", "--hostname", "github.com",
                              "repos/" + REPO + "/actions/" + path],
                             stdin=subprocess.DEVNULL, capture_output=True, timeout=90,
@@ -97,7 +109,7 @@ def latest():
     require(0 < artifact["size_in_bytes"] <= LIMIT and
             re.fullmatch("sha256:[0-9a-f]{64}", artifact.get("digest") or ""),
             "构建包大小或 GitHub 摘要异常。")
-    return artifact
+    return dict(artifact, run_id=run["id"])
 
 
 def verify(artifact, data):
@@ -262,19 +274,21 @@ def remote(cmd, data=b""):
     return result
 
 
-def run(action, expected=None, online=False):
-    artifact = latest() if online or action == "latest" else BUNDLED
+def run(action, expected=None):
+    artifact = latest()
     sha = artifact["name"][len(PREFIX):]
-    version = "Atom 2026.2.11 full  ·  " + sha[:10]
-    bundled = artifact["digest"] == BUNDLED["digest"]
+    version = "Atom 2026.2.11 full  ·  %s  ·  构建 %d" % (sha[:10], artifact["run_id"])
     if action == "latest":
-        return {"msg": "最新成功构建  " + version +
-                ("（与内置包一致）" if bundled else "（与内置包不同）")}
-    version = ("内置包  " if bundled else "在线包  ") + version
-    data = bundled_zip() if bundled else api("artifacts/%d/zip" % artifact["id"], binary=True)
+        return {"msg": "最新成功构建  " + version + "\n" + artifact["name"] + ".zip" +
+                "\n%.2f MiB  ·  产物 %d  ·  SHA-256 %s…" %
+                (artifact["size_in_bytes"] / 1048576, artifact["id"], artifact["digest"][7:23])}
+    data, cached = package_bytes(artifact)
     archive, ids = verify(artifact, data)
+    if not cached:
+        remember(data)
     if action == "verify":
-        return {"msg": version + " 已通过 ZIP、SHA-256、文件清单和 Build ID 清单校验。"}
+        return {"msg": version + ("（缓存命中）" if cached else "（已下载）") +
+                "已通过 ZIP、SHA-256、文件清单和 Build ID 清单校验。"}
 
     checks = "".join("check_lib %s %s\n" % (lib, ids[key]) for key, lib in LIBS.items())
     probe = PREFLIGHT + checks + TARGET
@@ -286,7 +300,7 @@ def run(action, expected=None, online=False):
             re.fullmatch("[0-9a-f-]{36}", boot) and status.get("IDENTITY") in ("yes", "no") and
             re.fullmatch("unknown|none|[0-9a-f]{40}", old), "车机检查返回不完整。")
     identity = status["IDENTITY"] == "yes"
-    token = hashlib.sha256(json.dumps([artifact["digest"], status], sort_keys=True).encode()).hexdigest()
+    token = hashlib.sha256(json.dumps([artifact["run_id"], artifact["id"], artifact["digest"], status], sort_keys=True).encode()).hexdigest()
     if action == "check":
         label = {"none": "未安装", "unknown": "未记录版本"}.get(old, old[:10])
         message = "%s\n三项 Build ID 匹配，目标目录为 %s（%s）。" % (version, dest, label)
@@ -311,10 +325,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("latest", "verify", "check", "install"))
     parser.add_argument("token", nargs="?")
-    parser.add_argument("--online", action="store_true")
     args = parser.parse_args()
     try:
-        result = dict(run(args.action, args.token, args.online), ok=True)
+        result = dict(run(args.action, args.token), ok=True)
     except subprocess.TimeoutExpired:
         result = {"ok": False, "msg": "GitHub 请求超时，请检查网络后重试。"}
     except Exception as exc:

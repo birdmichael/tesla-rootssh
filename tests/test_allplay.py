@@ -40,11 +40,19 @@ def package(extra=None, bad_sum=False):
         z.writestr(NAME + ".tar.gz", data.getvalue())
         z.writestr(NAME + ".tar.gz.sha256", digest + "  " + NAME + ".tar.gz\n")
     raw = buf.getvalue()
-    return dict(name=NAME, id=22, expired=False, size_in_bytes=len(raw),
+    return dict(name=NAME, id=22, run_id=11, expired=False, size_in_bytes=len(raw),
                 digest="sha256:" + hashlib.sha256(raw).hexdigest()), raw
 
 
 class PackageTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.cache = Path(temp.name) / "atom-full.zip"
+        patch = mock.patch.object(ap, "cache_file", return_value=self.cache)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def test_main_build_only(self):
         run = dict(id=11, event="push", head_repository={"full_name": ap.REPO},
                    head_sha=SHA, head_branch="main", conclusion="success")
@@ -52,19 +60,39 @@ class PackageTests(unittest.TestCase):
         item, data = package()
         hosted = dict(item, name=NAME.replace("-full-", "-hosted-"))
         with mock.patch.object(ap, "api", side_effect=[runs, {"artifacts": [hosted, item]}, data]):
-            self.assertIn(SHA[:10], ap.run("verify", online=True)["msg"])
+            self.assertIn(SHA[:10], ap.run("verify")["msg"])
         with mock.patch.object(ap, "api", side_effect=[runs, {"artifacts": [dict(item, expired=True)]}]):
             with self.assertRaisesRegex(ValueError, "缺少"):
                 ap.latest()
 
-    def test_bundled_artifact_is_verified_without_network(self):
-        with mock.patch.object(ap, "api", side_effect=AssertionError("network")):
-            self.assertIn("内置包", ap.run("verify")["msg"])
-            with mock.patch.object(ap, "latest", return_value=ap.BUNDLED):
-                self.assertIn("内置包", ap.run("verify", online=True)["msg"])
-            with mock.patch.object(ap, "bundled_zip", return_value=b"broken"):
-                with self.assertRaisesRegex(ValueError, "ZIP"):
-                    ap.run("verify")
+    def test_query_shows_artifact_without_download(self):
+        item, _ = package()
+        with mock.patch.object(ap, "latest", return_value=item), mock.patch.object(ap, "api") as download:
+            self.assertIn(NAME + ".zip", ap.run("latest")["msg"])
+            download.assert_not_called()
+
+    def test_cache_requires_current_metadata_and_matching_bytes(self):
+        item, data = package()
+        self.cache.write_bytes(b"old")
+        with mock.patch.object(ap, "latest", return_value=item) as lookup, \
+                mock.patch.object(ap, "api", return_value=data) as download:
+            self.assertIn("已下载", ap.run("verify")["msg"])
+            self.assertEqual(self.cache.read_bytes(), data)
+            self.assertIn("缓存命中", ap.run("verify")["msg"])
+            self.assertEqual(lookup.call_count, 2)
+            download.assert_called_once_with("artifacts/22/zip", binary=True)
+            lookup.side_effect = ValueError("offline")
+            with self.assertRaisesRegex(ValueError, "offline"):
+                ap.run("verify")
+
+    def test_invalid_download_never_replaces_cache(self):
+        item, _ = package()
+        self.cache.write_bytes(b"previous")
+        with mock.patch.object(ap, "latest", return_value=item), \
+                mock.patch.object(ap, "api", return_value=b"bad"):
+            with self.assertRaisesRegex(ValueError, "ZIP"):
+                ap.run("verify")
+        self.assertEqual(self.cache.read_bytes(), b"previous")
 
     def test_reject_damaged_or_unexpected_content(self):
         item, data = package()
@@ -107,8 +135,7 @@ class InstallTests(unittest.TestCase):
         self.item, self.data = package()
         self.uploads = 0
         self.fault = ""
-        for obj, attr, kw in [(ap, "BUNDLED", {"new": self.item}),
-                              (ap, "bundled_zip", {"return_value": self.data}),
+        for obj, attr, kw in [(ap, "cache_file", {"return_value": self.root / "cache.zip"}),
                               (ap, "latest", {"return_value": self.item}),
                               (ap, "api", {"return_value": self.data}),
                               (ap.model_manager, "_ssh_input", {"side_effect": self.local})]:
@@ -137,8 +164,8 @@ class InstallTests(unittest.TestCase):
         self.assertIn("尚未启动", result["msg"])
         self.assertEqual((self.dest / ".rootssh-version").read_text().strip(), SHA)
         self.assertEqual(self.uploads, 1)
-        ap.latest.assert_not_called()
-        ap.api.assert_not_called()
+        self.assertEqual(ap.latest.call_count, 2)
+        ap.api.assert_called_once_with("artifacts/22/zip", binary=True)
         self.assertFalse(self.home.exists())
 
     def existing(self):
@@ -180,12 +207,12 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.uploads, 0)
 
     def test_new_build_requires_confirmation(self):
-        token = ap.run("check", online=True)["token"]
+        token = ap.run("check")["token"]
         new_name = ap.PREFIX + "e" * 40
         with mock.patch.object(ap, "latest", return_value=dict(self.item, name=new_name, digest="sha256:" + "a" * 64)), \
                 mock.patch.object(ap, "verify", return_value=(b"new release", IDS)):
             with self.assertRaisesRegex(ValueError, "已变化"):
-                ap.run("install", token, online=True)
+                ap.run("install", token)
         self.assertEqual(self.uploads, 0)
 
     def test_refuse_unknown_layout_and_running_tmp(self):
