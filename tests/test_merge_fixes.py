@@ -437,6 +437,7 @@ class TestM2M3M6Fixes(unittest.TestCase):
         by_id = {g["id"]: g for g in tesla_groups.GROUPS}
         # 本地独有 fullscreen 组（静态全屏 UI）保留在六组之后
         self.assertEqual(list(by_id), ["vent", "theater", "drivemodes",
+                                       "drivemodes30012", "theater30012", "summon30012",
                                        "otahide", "summon", "fsd", "fullscreen"])
         fsd = by_id["fsd"]["patches"]
         # B2：基础 off/old 保持原版构建，fsd-cn 的实测偏移放 per_build（带符号名供换构建重定位）

@@ -56,6 +56,8 @@ ZIP_NEW_SIZE = 162966704                 # 上游 README 的成品尺寸
 
 ORIG_LIB = "2b302656634bd2acfbfc0e7c4e16c07c253bddf3503e00a7b60e6acda98faa6d"
 ORIG_ZIP = "c87b77f94d0cb5871e52e81ac01ff29b68f5fd1f41a77a7e33fe004ced9eabf0"
+# AMD 2026.26.300.12：lib 哈希不同，ap_visualization.zip 仍沿用原 zip 哈希（c87b77f9…）
+AMD30012_ORIG_LIB = "101d587fafbb410ed6fbe924da815d72eff31f2a24378709fdb97d151fad4f0e"
 # 上游 README 的成品哈希（对账用：zlib 版本不同会让 zip 字节略有差异，不硬性要求）
 NEW_LIB = "cd80f22434d5922971b8c1aad18a90baf776e4a26618845fba998fe38c0a624b"
 NEW_ZIP = "c03c44875e2a05d2a00d4e99fad0d77129499fb23cba277245d37e66726dacd9"
@@ -197,6 +199,22 @@ PROFILE_ORIG = _mk_profile(
     junc_trampolines=[(0x141992, "e97af1"), (0x14093b, "e928020000")],
     junc_new_size=LIB_NEW_SIZE, junc_new_libs={},
 )
+PROFILE_AMD_30012 = _mk_profile(
+    id="amd30012", name="2026.26.300.12", label="2026.26.300.12（AMD）",
+    orig_lib=AMD30012_ORIG_LIB, orig_zip=ORIG_ZIP,
+    ph=PH, code=CODE, state=STATE,
+    code_size=CODE_SIZE, state_size=STATE_SIZE,
+    lib_new_size=LIB_NEW_SIZE, zip_new_size=ZIP_NEW_SIZE,
+    code_bytes=LSD.code_bytes, symbols=LSD.SYMBOLS,
+    ddpatch=DDPATCH, hooks=HOOKS, keychecks=KEYCHECKS,
+    junc=True, new_lib=NEW_LIB, new_zip=NEW_ZIP,
+    junc_hash=LSD.JUNC_HASH, junc_lo=LSD.JUNC_LO, junc_hi=LSD.JUNC_HI,
+    junc_keyhead=JUNC_KEYHEAD, junc_va=LSD.JUNC_VA, junc_off=LSD.JUNC_VA - 0x1000,
+    junc_imm=LSD.JUNC_IMM, junc_size=0, junc_tail=False,
+    junc_writes=LSD.junc_writes,
+    junc_trampolines=[(0x141992, "e97af1"), (0x14093b, "e928020000")],
+    junc_new_size=LIB_NEW_SIZE, junc_new_libs={},
+)
 PROFILE_FSD_CN = _mk_profile(
     id="fsd_cn", name="2026.26.200.11 fsd-cn", label="2026.26.200.11 fsd-cn",
     orig_lib=FSD_CN_ORIG_LIB, orig_zip=FSD_CN_ORIG_ZIP,
@@ -215,7 +233,7 @@ PROFILE_FSD_CN = _mk_profile(
     junc_new_size=FSD_CN_LIB_JUNC_NEW_SIZE,
     junc_new_libs={2: FSD_CN_NEW_LIB_SIDE2, 3: FSD_CN_NEW_LIB_SIDE3},
 )
-PROFILES = {p["id"]: p for p in (PROFILE_ORIG, PROFILE_FSD_CN)}
+PROFILES = {p["id"]: p for p in (PROFILE_ORIG, PROFILE_AMD_30012, PROFILE_FSD_CN)}
 
 
 def _profile(profile=None):
@@ -238,12 +256,20 @@ def detect_lib_profile(stock):
     return None
 
 
-def detect_zip_profile(stock):
+def detect_zip_profile(stock, prefer_lib_profile=None):
+    """按原版 zip 的 SHA 选构建；多个构建共用同一 zip 哈希（如 200.11 与
+    AMD 300.12 都用 ORIG_ZIP）时，用原版 lib 的哈希消歧；仍无法区分时返回首个匹配。"""
     h = sha(stock) if isinstance(stock, (bytes, bytearray)) else str(stock)
-    for p in PROFILES.values():
-        if h == p["orig_zip"]:
-            return p
-    return None
+    cands = [p for p in PROFILES.values() if h == p["orig_zip"]]
+    if not cands:
+        return None
+    if prefer_lib_profile is not None:
+        lib_h = (prefer_lib_profile.get("orig_lib")
+                 if isinstance(prefer_lib_profile, dict) else str(prefer_lib_profile))
+        for p in cands:
+            if p["orig_lib"] == lib_h:
+                return p
+    return cands[0]
 
 
 def detect_build_info(lib_sha, zip_sha, lib_size, zip_size, probe_ok=None):
@@ -257,14 +283,27 @@ def detect_build_info(lib_sha, zip_sha, lib_size, zip_size, probe_ok=None):
     if lib_p is None and lib_size:
         cands = [p for p in PROFILES.values()
                  if lib_size in (p["lib_new_size"], p.get("junc_new_size"))]
-        if len(cands) == 1 and (probe_ok is None or probe_ok(cands[0])):
-            lib_p, lib_state = cands[0], "patched"
+        if cands and (probe_ok is None or probe_ok(cands[0])):
+            # 多个构建共用同一 lib 新尺寸（200.11 与 AMD 300.12 新旧尺寸相同：
+            # lib 哈希不同、偏移表相同）→ 优先按 zip 哈希消歧，其次取第一个候选
+            pick = cands[0]
+            if len(cands) > 1:
+                zc = [p for p in cands if zip_sha and zip_sha == p["orig_zip"]]
+                if len(zc) == 1:
+                    pick = zc[0]
+                else:
+                    zp = next((p for p in cands
+                               if zip_sha and zip_sha == p.get("new_zip")), None)
+                    if zp is not None:
+                        pick = zp
+            lib_p, lib_state = pick, "patched"
     zip_p, zip_state = None, "unknown"
     if lib_p is not None:
-        for p in PROFILES.values():
-            if zip_sha and zip_sha == p["orig_zip"]:
-                zip_p, zip_state = p, "orig"
-                break
+        zip_cands = [p for p in PROFILES.values() if zip_sha and zip_sha == p["orig_zip"]]
+        if zip_cands:
+            # 多个构建共用同一 zip 哈希（200.11 与 AMD 300.12）→ 按原版 lib 的构建消歧
+            zip_p = next((p for p in zip_cands if p["id"] == lib_p["id"]), zip_cands[0])
+            zip_state = "orig"
         if zip_p is not None and zip_p["id"] != lib_p["id"]:
             return {"supported": False, "profile": None, "name": "未知构建",
                     "lib_state": lib_state, "zip_state": zip_state,
@@ -1000,7 +1039,7 @@ def apply(do_restart=True, side=2):
         return fail("旧挂载仍有 %d 层未清，已中止（未改任何文件）" % nl2)
     step("清旧挂载", True, "剩余层 %d" % nl2)
     p_lib = detect_lib_profile(hl)
-    p_zip = detect_zip_profile(hz)
+    p_zip = detect_zip_profile(hz, prefer_lib_profile=p_lib)
     if p_lib is None or p_zip is None or p_lib["id"] != p_zip["id"]:
         step("识别构建", False, "lib %s / zip %s" % (hl[:16], hz[:16]))
         return fail("清完挂载后文件哈希不属于任何已支持构建（lib %s / zip %s；支持 %s）。"
@@ -1224,7 +1263,7 @@ def revert():
     sh1 = (st or {}).get("SH1", "")
     sh2 = (st or {}).get("SH2", "")
     p_lib = detect_lib_profile(sh1)
-    p_zip = detect_zip_profile(sh2)
+    p_zip = detect_zip_profile(sh2, prefer_lib_profile=p_lib)
     zip_ok = bool(p_zip) and (p_lib is None or p_zip["id"] == p_lib["id"])
     good = bool(p_lib) and zip_ok
     exp_lib = p_lib["orig_lib"] if p_lib else "未知"
@@ -1285,7 +1324,7 @@ def main():
             with open(a.zip, "rb") as f:
                 zb = f.read()
             lp = detect_lib_profile(lb)
-            zp = detect_zip_profile(zb)
+            zp = detect_zip_profile(zb, prefer_lib_profile=lp)
             if lp is None:
                 raise ValueError("lib 哈希 %s 不属于任何已支持构建" % sha(lb)[:16])
             if zp is None:

@@ -99,6 +99,8 @@ HL_ORIG = "/tmp/hl_run.orig"
 HL_PATCHED = "/tmp/hl_run.patched"
 HL_PERSIST = "/home/tesla/car-menu/hermes-livestream.run.patch"
 CAM_DV = "GUI_mobileCameraAccessEnabled"
+LIVE_KA = "/home/tesla/live-keepalive.sh"
+LIVE_PID = "/home/tesla/.live-keepalive.pid"
 
 # ── 摄像头全能力放开（参考 ZZctines/tesla-infoz-webcam-unlock）──
 # 三个库各有一份独立的摄像头能力判定，互不共用：
@@ -1014,6 +1016,16 @@ def _sync_persist_copy(src, dst, mode="755"):
     )
 
 
+def _live_keepalive_setup_cmd():
+    """部署/重启 CAM_DV 常驻保持脚本（每 5 秒 sdv <CAM_DV> true），
+    避免车机重启/服务重拉后 GUI_mobileCameraAccessEnabled 被抹回导致实时画面失效。
+    在服务重启前调用也安全（服务起来后脚本自然会写成功）。"""
+    return ("if [ ! -f %s ]; then printf '#!/bin/sh\\nwhile true; do /usr/local/bin/sdv %s true >/dev/null 2>&1; sleep 5; done\\n' > %s; chmod 755 %s; fi; "
+            "old=$(cat %s 2>/dev/null); [ -n \"$old\" ] && kill \"$old\" 2>/dev/null; "
+            "nohup sh %s >/dev/null 2>&1 & echo $! > %s; echo live_keepalive_ready"
+            % (LIVE_KA, CAM_DV, LIVE_KA, LIVE_KA, LIVE_PID, LIVE_KA, LIVE_PID))
+
+
 def apply_live(do_restart=True, defer_restart=False):
     """实时画面：hermes-livestream 去 factory 门控 + bind-mount + sv up + 打开摄像头 DataValue。
 
@@ -1074,13 +1086,18 @@ def apply_live(do_restart=True, defer_restart=False):
     # 5) 打开摄像头的 DataValue（Debug 服务可能刚起，带重试）
     # defer_restart（restore 统一重启）时服务尚未重启，这个值延后到统一重启后再写。
     if deferred:
+        ok, o, e = ssh_ok(_live_keepalive_setup_cmd(), timeout=30)
+        steps.append({"step": "部署 %s 常驻保持脚本" % CAM_DV,
+                      "ok": ok and "live_keepalive_ready" in (o or ""),
+                      "detail": (o or e).strip()[-120:]})
         steps.append({"step": "打开 %s（延后到统一重启后）" % CAM_DV, "ok": True,
                       "detail": "deferred"})
         return steps, True
-    cmd = ("i=0; ok=0; while [ $i -lt 10 ]; do "
-           "/usr/local/bin/sdv %s true >/dev/null 2>&1; sleep 1; "
-           "v=$(/usr/local/bin/lv %s 2>/dev/null); case \"$v\" in *true*) ok=1; break;; esac; "
-           "i=$((i+1)); done; echo \"cam=$ok\"" % (CAM_DV, CAM_DV))
+    cmd = (("i=0; ok=0; while [ $i -lt 10 ]; do "
+            "/usr/local/bin/sdv %s true >/dev/null 2>&1; sleep 1; "
+            "v=$(/usr/local/bin/ldvs 2>/dev/null | awk -F, -v k=%s '$1==k{print $2; exit}'); "
+            "case \"$v\" in *true*) ok=1; break;; esac; i=$((i+1)); done; "
+            "echo \"cam=$ok\"; " % (CAM_DV, CAM_DV)) + _live_keepalive_setup_cmd())
     ok, o, e = ssh_ok(cmd, timeout=60)
     steps.append({"step": "打开 %s" % CAM_DV, "ok": "cam=1" in (o or ""),
                   "detail": (o or e).strip()[-120:]})
@@ -1099,7 +1116,9 @@ def revert_live():
         steps.append({"step": "卸载 hermes-livestream run", "ok": uok, "detail": udet})
     ok, o, e = ssh_ok("rm -f %s %s %s; echo cleaned" % (HL_PATCHED, HL_ORIG, HL_PERSIST), timeout=30)
     steps.append({"step": "清理 hermes-livestream 副本", "ok": ok, "detail": (o or e).strip()})
-    ok, o, e = ssh_ok("/usr/local/bin/sdv %s false; echo done" % CAM_DV, timeout=30)
+    ok, o, e = ssh_ok("p=$(cat %s 2>/dev/null); [ -n \"$p\" ] && kill \"$p\" 2>/dev/null; "
+                      "rm -f %s; /usr/local/bin/sdv %s false; echo done"
+                      % (LIVE_PID, LIVE_PID, CAM_DV), timeout=30)
     steps.append({"step": "关闭 %s" % CAM_DV, "ok": ok, "detail": (o or e).strip()})
     note_state("live", False)
     return steps
@@ -2016,7 +2035,7 @@ def status():
         "echo \"sv=$(sv list 2>/dev/null | grep -c . )\";"
         "echo \"hlmount=$(awk '$2==\"%s\"{print \"yes\"}' /proc/mounts)\";"
         "echo \"hlrun=$(sv status %s 2>/dev/null | head -1)\";"
-        "echo \"camdv=$(/usr/local/bin/lv %s 2>/dev/null || echo NA)\";"
+        "echo \"camdv=$(/usr/local/bin/ldvs 2>/dev/null | awk -F, -v k=%s '$1==k{print $2; exit}' || echo NA)\";"
         "echo \"vapim=$(awk '$2==\"%s\"{print \"yes\"}' /proc/mounts)\";"
         "/usr/local/bin/ldvs 2>/dev/null | grep -E 'CamViewerServiceEnabled' || true;"
         "echo '__END__'"

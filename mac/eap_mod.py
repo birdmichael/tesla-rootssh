@@ -56,6 +56,9 @@ EAP_FEATURES = [
     ("FEATURE_useWayLaneProb", "true"),
     ("FEATURE_actuallySmartSummonEnabled", "true"),
     ("FEATURE_teslaAutoparkDisabled", "false"),
+    # AMD 2026.26.300.12：车本身授权 Basic（VAPI_autopilotBase=Basic）时 Q 车机侧会回退，
+    # 把 autopilotBase 一并保持 Enhanced（与 VAPI_autopilot 同值，避免重启循环）
+    ("VAPI_autopilotBase", "Enhanced"),
 ]
 # 可选开关（eap.conf 打开才保持；默认关）
 EAP_OPTIONAL = [

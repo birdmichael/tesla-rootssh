@@ -182,9 +182,11 @@ class TestPhase1Noelon(unittest.TestCase):
 
 class TestPhase1SymsAndReloc(unittest.TestCase):
     def test_groups_syms_and_moved_unique_sites(self):
-        # 本地独有 fullscreen 组（静态全屏 UI）保留在六组之后
+        # 本地独有 fullscreen 组（静态全屏 UI）保留在六组之后；
+        # AMD 300.12 三个 only_builds 组（PR #36 移植）紧跟 drivemodes 之后
         self.assertEqual([g["id"] for g in tesla_groups.GROUPS],
-                         ["vent", "theater", "drivemodes", "otahide", "summon", "fsd",
+                         ["vent", "theater", "drivemodes", "drivemodes30012",
+                          "theater30012", "summon30012", "otahide", "summon", "fsd",
                           "fullscreen"])
         # 原 extras 仅剩的两处 fsd-cn 独有站点并入 vent / drivemodes，且不污染原版构建
         vent = car_patch._eff_patches("vent", "fsd-cn")

@@ -374,9 +374,11 @@ class TestCarDiagFixes(unittest.TestCase):
                 self.assertEqual(len(f.read().splitlines()), 1, "每轮应只调 1 次 ldvs")
             with open(sdv_calls, encoding="utf-8") as f:
                 writes = f.read().splitlines()
+            # AMD 300.12：keepalive 同时把 VAPI_autopilotBase 保持 Enhanced（EAP_FEATURES 新增项）
             self.assertEqual(writes, [
                 "FEATURE_dasDriveOnNavEnabled=true",
                 "FEATURE_teslaAutoparkDisabled=false",
+                "VAPI_autopilotBase=Enhanced",
             ])
             self.assertTrue(os.path.getsize(os.path.join(td, "original.properties")) > 0)
             self.assertEqual([n for n in os.listdir(td) if n.startswith("eap.snap.")], [])
@@ -759,6 +761,7 @@ done
             "car_config.py",
             "model_manager.py",
             "eap_mod.py",
+            "usb_mode_switch.py",
             "fixip.template.sh",
             os.path.join("lvm", "ssh_agent.sh"),
         ):
