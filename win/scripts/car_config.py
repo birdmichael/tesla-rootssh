@@ -33,7 +33,8 @@ if os.name == "nt":
             pass
 else:
     BACKUP = os.path.expanduser("~/Library/Application Support/TeslaRootSSH/backups")
-SSH_KEY = os.path.join(ROOT, "ssh", "id_tesla")
+import ssh_keys  # noqa: E402  （本机生成的 id_tesla，不在仓库里；issue #44）
+SSH_KEY = str(ssh_keys.key_paths()["tesla"])
 SSH_PORT = "2200"
 _tunnel_probe = {"error": ""}
 

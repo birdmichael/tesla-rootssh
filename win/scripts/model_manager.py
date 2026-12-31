@@ -66,7 +66,7 @@ def _ssh_input(cmd, data, timeout=240, *, host_file=None):
                  "-o", "GlobalKnownHostsFile=" + mcu_mod.KNOWN_HOSTS,
                  "-o", "UpdateHostKeys=no", "-o", "ControlPath=none"]
     args = [
-        mcu_mod._ssh_exe(), *trust, "-i", mcu_mod.SSH_KEY, "-p", mcu_mod.SSH_PORT,
+        mcu_mod._ssh_exe(), *trust, "-i", mcu_mod.ssh_key_path(), "-p", mcu_mod.SSH_PORT,
         "-o", "ConnectTimeout=8", "-o", "BatchMode=yes",
         mcu_mod.TARGET, cmd,
     ]

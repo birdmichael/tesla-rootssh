@@ -48,6 +48,11 @@ import sys
 import zlib
 
 HERE = pathlib.Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import ssh_keys  # noqa: E402  （本机密钥，首次运行时生成，不在仓库里；issue #44）
+
 LVM_DIR = HERE / "lvm"
 BLOB = LVM_DIR / "B_66030_blob.bin"
 AGENT_TPL = LVM_DIR / "ssh_agent.sh"
@@ -226,10 +231,24 @@ def load_blob():
     return b
 
 
+def _agent_keys():
+    """渲染 ssh_agent.sh 需要的两段密钥：操作员公钥（id_tesla.pub 的材料）与 id_rev 私钥全文。
+    密钥来自本机 sshkey（首次运行时生成），仓库里只有占位符（issue #44）。"""
+    keys = ssh_keys.ensure_keys()
+    pub = ssh_keys.pub_material(
+        pathlib.Path(str(keys["tesla"]) + ".pub").read_text(encoding="utf-8")).strip()
+    priv = pathlib.Path(keys["rev"]).read_text(encoding="utf-8").strip()
+    if not pub or not priv:
+        raise ValueError("SSH 公钥/私钥内容为空")
+    return pub, priv
+
+
 def render_agent(hosts, port):
-    """把 ssh_agent.sh 模板里的 REV_HOSTS / REV_PORT 换成实际值（与 kit build_ssh_variant 同款）。
+    """把 ssh_agent.sh 模板里的 REV_HOSTS / REV_PORT / 密钥占位符换成实际值（与 kit build_ssh_variant 同款）。
     加载器只读 16 个扇区（8192 字节）：代理超长时从 REV_HOSTS 尾部丢 IP，直到塞得下。"""
     txt = AGENT_TPL.read_text(encoding="utf-8")
+    pub, priv = _agent_keys()
+    txt = txt.replace("__TESLA_AUTH_PUBKEY__", pub).replace("__REV_PRIVATE_KEY__", priv)
     hs = (hosts or "").split()
     if any(not re.fullmatch(r"[A-Za-z0-9 .:_-]*", h) for h in hs):
         raise ValueError("--ips 里有非法字符：%r" % hosts)

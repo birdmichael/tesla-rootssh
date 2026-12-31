@@ -3,7 +3,9 @@
 import hashlib
 import importlib.util
 import os
+import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAC_DIR = os.path.join(ROOT, "mac")
@@ -56,8 +58,9 @@ class TestSync0556f92LvmFiles(unittest.TestCase):
         tpl = os.path.join(MAC_DIR, "lvm", "ssh_agent.sh")
         with open(tpl, "rb") as f:
             t = f.read()
-        # 模板含 MaxStartups/MaxSessions、cpuset/low_prio_ui 及 revwatch 守卫后 7950 B，仍低于 8192 字节（16 扇区）硬上限
-        self.assertEqual(len(t), 7950)
+        # 模板含密钥占位符（仓库不再携带私钥，issue #44）后 7524 B；
+        # 渲染时注入本机生成的 ed25519 公钥/私钥后约 7990 B，仍低于 8192 字节（16 扇区）硬上限
+        self.assertEqual(len(t), 7524)
         self.assertLessEqual(len(t), 8192)
         txt = t.decode("utf-8")
         self.assertIn('REV_HOSTS=""', txt)
@@ -78,6 +81,10 @@ class TestSync0556f92LvmFiles(unittest.TestCase):
 
     def test_render_agent_and_image_layout(self):
         mod = _load_lvm_usb("lvm_usb_mac_t", os.path.join(MAC_DIR, "lvm_usb.py"))
+        _td = tempfile.TemporaryDirectory()
+        self.addCleanup(_td.cleanup)
+        _p = mock.patch.object(mod.ssh_keys, "default_dir", return_value=os.path.join(_td.name, "ssh"))
+        _p.start(); self.addCleanup(_p.stop)
         self.assertEqual(mod.IMG_SIZE, 128 * 1024 * 1024)
         self.assertEqual(mod.AGENT_LBA, 131072)
         self.assertEqual(mod.AGENT_BYTES, 8192)
@@ -127,7 +134,8 @@ class TestSync0556f92MergeResolution(unittest.TestCase):
         for name in ("agent_server.py", "fixip.template.sh", "eap_mod.py", "restore.py",
                      "trs_state.py", "sr_enhance.py", "lane_smooth_data.py"):
             self.assertIn(name, txt)
-        self.assertIn('cp -R ssh "$SCRIPTS/"', txt)
+        # 密钥不再随包分发（issue #44）：build.sh 不再拷贝 ssh/
+        self.assertNotIn('cp -R ssh "$SCRIPTS/"', txt)
 
     def test_swift_home_has_2b_and_local_pages_preserved(self):
         sw = _read(SWIFT_MAIN)

@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """Tests for upstream v1.0.4 sync: SSH keypair repair, fixip.new trigger, tunnel probe."""
 import json
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -26,7 +27,10 @@ HAS_KEYGEN = bool(shutil.which("ssh-keygen"))
 
 
 def _copy_keys(dst):
-    shutil.copytree(os.path.join(MAC, "ssh"), dst)
+    """在 dst 生成本机测试密钥（仓库不再携带私钥，issue #44）。"""
+    Path(dst).mkdir(parents=True, exist_ok=True)
+    ssh_keys.ensure_keys(dst)
+    ssh_keys._keypair_check_cache.clear()   # 后续 ensure_keys 重新校验（对齐原“从仓库拷贝钥匙”行为）
     return Path(dst)
 
 
@@ -367,6 +371,7 @@ class SSHKeyTests(unittest.TestCase):
                 calls["n"] += 1
                 return real_run(*a, **kw)
 
+            ssh_keys._keypair_check_cache.clear()
             with mock.patch.object(ssh_keys.subprocess, "run", side_effect=counting_run):
                 ssh_keys.ensure_keys(base)
                 first = calls["n"]
@@ -502,6 +507,130 @@ class TunnelProbeTests(unittest.TestCase):
             st2 = car_config.tunnel_status()
         self.assertTrue(st2["up"])
         self.assertEqual(st2["error"], "")
+
+
+class KeyNotInRepoTests(unittest.TestCase):
+    """上游 issue #44 / e03c40a：仓库不再携带车机私钥，改本机首次运行生成（app 私有目录）。"""
+
+    def test_repo_has_no_key_material(self):
+        # 仓库里 git 跟踪的密钥文件应已删除；模板里只剩占位符
+        import subprocess
+        out = subprocess.run(["git", "-C", ROOT, "ls-files"], capture_output=True, text=True).stdout
+        for bad in ("mac/ssh/id_tesla", "mac/ssh/id_rev", "mac/ssh/host_rev_key",
+                    "win/scripts/ssh/id_tesla", "win/scripts/ssh/id_rev",
+                    "win/scripts/ssh/host_rev_key"):
+            self.assertNotIn(bad, out)
+        for rel in ("mac/fixip.template.sh", "win/scripts/fixip.template.sh",
+                    "mac/lvm/ssh_agent.sh", "win/scripts/lvm/ssh_agent.sh"):
+            with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+                txt = f.read()
+            self.assertNotIn("AAAAC3NzaC1lZDI1NTE5AAAAIItNlI1mXEKNMuc9B4U1QkN7GiRM4Oardt+uYHjFeo0z", txt, rel)
+            self.assertNotIn("-----BEGIN OPENSSH PRIVATE KEY-----", txt, rel)
+            self.assertIn("__TESLA_AUTH_PUBKEY__", txt, rel)
+            self.assertIn("__REV_PRIVATE_KEY__", txt, rel)
+
+    def test_gitignore_covers_key_dirs(self):
+        with open(os.path.join(ROOT, ".gitignore"), encoding="utf-8") as f:
+            g = f.read()
+        self.assertIn("mac/ssh/", g)
+        self.assertIn("win/scripts/ssh/", g)
+
+    def test_default_key_dir_is_app_private(self):
+        d = ssh_keys.default_dir()
+        self.assertNotIn(ROOT, os.path.abspath(d))
+        if os.name == "nt":
+            self.assertTrue(d.replace("\\", "/").endswith("TeslaRootSSH/ssh"))
+        else:
+            self.assertTrue(d.endswith("Library/Application Support/TeslaRootSSH/ssh"))
+        paths = ssh_keys.key_paths()
+        self.assertEqual(paths["tesla"], Path(d) / "id_tesla")
+        self.assertEqual(paths["rev"], Path(d) / "id_rev")
+        self.assertEqual(paths["host_rev"], Path(d) / "host_rev_key")
+
+    @unittest.skipUnless(HAS_KEYGEN, "需要 ssh-keygen")
+    def test_ensure_key_creates_missing_and_returns_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td) / "Library" / "TeslaRootSSH" / "ssh"
+            with mock.patch.object(ssh_keys, "default_dir", return_value=str(base)):
+                p = ssh_keys.ensure_key("tesla")
+                self.assertEqual(p, str(base / "id_tesla"))
+                self.assertTrue(Path(p).exists())
+                self.assertTrue((base / "id_rev").exists())
+                self.assertTrue((base / "host_rev_key").exists())
+                # 缺失时创建在 app 私有目录（base 本身还不存在也能建）
+                self.assertTrue(base.is_dir())
+
+    @unittest.skipUnless(HAS_KEYGEN, "需要 ssh-keygen")
+    def test_agent_render_injects_generated_keys_within_limit(self):
+        spec = importlib.util.spec_from_file_location("lvm_usb_sec", os.path.join(MAC, "lvm_usb.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td) / "ssh"
+            base.mkdir()
+            with mock.patch.object(mod.ssh_keys, "default_dir", return_value=str(base)):
+                ag = mod.render_agent("192.168.1.10 10.0.0.2", 2222)
+            a = ag.decode("ascii")
+            self.assertLessEqual(len(ag), mod.AGENT_BYTES)
+            self.assertIn('REV_HOSTS="192.168.1.10 10.0.0.2"', a)
+            self.assertNotIn("__TESLA_AUTH_PUBKEY__", a)
+            self.assertNotIn("__REV_PRIVATE_KEY__", a)
+            self.assertIn("ssh-ed25519 ", a)
+            self.assertIn("-----BEGIN OPENSSH PRIVATE KEY-----", a)
+            # 是当前 temp 目录生成的公钥
+            pub = ssh_keys.pub_material(
+                (base / "id_tesla.pub").read_text(encoding="utf-8")).strip()
+            self.assertIn(pub, a)
+
+    def test_swift_and_cs_key_paths_use_app_private_dir(self):
+        with open(os.path.join(MAC, "app", "RootSSH", "main.swift"), encoding="utf-8") as f:
+            sw = f.read()
+        self.assertIn('NSHomeDirectory() + "/Library/Application Support/TeslaRootSSH/ssh/id_tesla"', sw)
+        self.assertNotIn('scriptsDir + "/ssh/id_tesla"', sw)
+        self.assertNotIn('ssh -i ssh/id_tesla', sw)
+        with open(os.path.join(ROOT, "win", "Backend.cs"), encoding="utf-8") as f:
+            cs = f.read()
+        self.assertIn('"TeslaRootSSH", "ssh", "id_tesla"', cs)
+        self.assertIn('RunPython("ssh_keys.py"', cs)
+        self.assertNotIn('Path.Combine(ScriptsDir, "ssh", "id_tesla")', cs)
+        with open(os.path.join(ROOT, "win", "PageHome.cs"), encoding="utf-8") as f:
+            ph = f.read()
+        self.assertIn("Backend.TeslaKey", ph)
+        self.assertNotIn('Path.Combine(Backend.ScriptsDir, "ssh", "id_tesla")', ph)
+
+    @unittest.skipUnless(HAS_KEYGEN, "需要 ssh-keygen")
+    def test_upgrade_adopts_legacy_scripts_ssh_keys(self):
+        """旧版本 scripts/ssh 里的密钥会被原样迁到 app 私有目录（升级后车机 authorized_keys 不变）。"""
+        import importlib.util
+        with tempfile.TemporaryDirectory() as td:
+            scripts = os.path.join(td, "scripts")
+            os.makedirs(scripts)
+            legacy = os.path.join(scripts, "ssh")
+            os.makedirs(legacy)
+            ssh_keys.ensure_keys(legacy)          # 旧版本随包的密钥
+            shutil.copy(os.path.join(MAC, "ssh_keys.py"), os.path.join(scripts, "ssh_keys.py"))
+            appdir = os.path.join(td, "app", "TeslaRootSSH")
+            spec = importlib.util.spec_from_file_location("sk_pkg_legacy", os.path.join(scripts, "ssh_keys.py"))
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            with mock.patch.object(m, "appdata_dir", return_value=appdir):
+                p = m.ensure_keys()
+                self.assertEqual(Path(p["tesla"]).parent, Path(appdir) / "ssh")
+                self.assertEqual(Path(p["tesla"]).read_bytes(),
+                                 Path(legacy, "id_tesla").read_bytes())
+                self.assertEqual(Path(str(p["rev"]) + ".pub").read_bytes(),
+                                 Path(legacy, "id_rev.pub").read_bytes())
+
+    def test_build_and_scripts_use_app_private_key_dir(self):
+        with open(os.path.join(MAC, "build.sh"), encoding="utf-8") as f:
+            b = f.read()
+        self.assertNotIn('cp -R ssh "$SCRIPTS/"', b)
+        for name in ("mcu_mod.py", "car_config.py", "rev_ssh_server.py", "make_fixip.py",
+                     "lvm_usb.py"):
+            with open(os.path.join(MAC, name), encoding="utf-8") as f:
+                src = f.read()
+            self.assertNotIn('os.path.join(ROOT, "ssh", "id_tesla")', src, name)
+            self.assertNotIn('os.path.join(BASE, "ssh")', src, name)
 
 
 if __name__ == "__main__":

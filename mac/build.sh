@@ -32,8 +32,7 @@ cp agent_server.py rev_ssh_server.py fixip.template.sh a.sh \
    sr_enhance.py lane_smooth_data.py model_manager.py allplay.py \
    eap_mod.py restore.py boot_restore.py trs_state.py lvm_usb.py usb_mode_switch.py "$SCRIPTS/"
 cp -R mcu2 "$SCRIPTS/"
-cp -R ssh "$SCRIPTS/"
-chmod 600 "$SCRIPTS/ssh/id_tesla" "$SCRIPTS/ssh/id_rev" "$SCRIPTS/ssh/host_rev_key"
+# 密钥不再随仓库 / 发布物分发（issue #44）：本机首次运行时由 ssh_keys.py 在 app 私有目录生成
 cp -R lvm "$SCRIPTS/"
 
 echo "[3/5] 安装运行依赖到 _vendor ..."

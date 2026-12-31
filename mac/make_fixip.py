@@ -37,7 +37,9 @@ def render_fixip(here, ips, mac=None):
         raise ValueError('没找到局域网 IPv4，检查网络连接')
     if mac is None:
         mac = _auto_mac()
-    keys = ssh_keys.ensure_keys(os.path.join(here, 'ssh'))
+    # 密钥默认在 app 私有目录（本机生成，issue #44）；若 here/ssh 下已有密钥（旧安装 / 测试）则用那份
+    local_ssh = os.path.join(here, 'ssh')
+    keys = ssh_keys.ensure_keys(local_ssh) if os.path.isdir(local_ssh) else ssh_keys.ensure_keys()
     tesla_pub = ssh_keys.pub_material(
         Path(str(keys['tesla']) + '.pub').read_text(encoding='utf-8')).strip()
     rev_priv = Path(keys['rev']).read_text(encoding='utf-8').strip()

@@ -468,7 +468,7 @@ internal static class PageHome
 
     private static void OpenRootSsh(Action<string> log)
     {
-        var key = System.IO.Path.Combine(Backend.ScriptsDir, "ssh", "id_tesla");
+        var key = Backend.TeslaKey;
         var cmd = $"ssh -i \"{key}\" -p 2200 -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL root@127.0.0.1";
         try
         {

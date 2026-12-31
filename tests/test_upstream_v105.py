@@ -37,7 +37,10 @@ HAS_KEYGEN = bool(shutil.which("ssh-keygen"))
 
 
 def _copy_keys(dst):
-    shutil.copytree(os.path.join(MAC, "ssh"), dst)
+    """在 dst 生成本机测试密钥（仓库不再携带私钥，issue #44）。"""
+    import ssh_keys
+    Path(dst).mkdir(parents=True, exist_ok=True)
+    ssh_keys.ensure_keys(dst)
     return Path(dst)
 
 

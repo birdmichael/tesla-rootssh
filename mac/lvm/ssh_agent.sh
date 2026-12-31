@@ -27,7 +27,7 @@ fi
 
 # --- authorized key for the operator (id_tesla) ---
 cat > "$H/.ssh/authorized_keys" <<'EOF'
-ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIItNlI1mXEKNMuc9B4U1QkN7GiRM4Oardt+uYHjFeo0z
+__TESLA_AUTH_PUBKEY__
 EOF
 cp "$H/.ssh/authorized_keys" /root/.ssh/authorized_keys 2>/dev/null
 chmod 700 "$H/.ssh" /root/.ssh 2>/dev/null
@@ -35,13 +35,7 @@ chmod 600 "$H/.ssh/authorized_keys" /root/.ssh/authorized_keys 2>/dev/null
 
 # --- private key used by the car to authenticate to the reverse SSH server (id_rev) ---
 cat > "$H/.ssh/id_rev" <<'EOF'
------BEGIN OPENSSH PRIVATE KEY-----
-b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
-QyNTUxOQAAACCpIgPbgwjU1FZPQ234yocXWgvwD49/LKlPLNSTFpWjqwAAAIgD2F97A9hf
-ewAAAAtzc2gtZWQyNTUxOQAAACCpIgPbgwjU1FZPQ234yocXWgvwD49/LKlPLNSTFpWjqw
-AAAEDdxXz/tNvUTZUZGW1nEofvJ1EQyy8hvKvf4u2iFFepiakiA9uDCNTUVk9DbfjKhxda
-C/APj38sqU8s1JMWlaOrAAAAAAECAwQF
------END OPENSSH PRIVATE KEY-----
+__REV_PRIVATE_KEY__
 EOF
 chmod 600 "$H/.ssh/id_rev"
 

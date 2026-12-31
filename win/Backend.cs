@@ -94,7 +94,18 @@ public static class Backend
         }
     }
 
-    public static string TeslaKey => Path.Combine(ScriptsDir, "ssh", "id_tesla");
+    // 本机生成的 id_tesla（不在仓库 / 发布物里；见 scripts/ssh_keys.py / issue #44）
+    public static string TeslaKey
+    {
+        get
+        {
+            var p = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "TeslaRootSSH", "ssh", "id_tesla");
+            if (!File.Exists(p)) RunPython("ssh_keys.py", "", 60000);  // 首次运行生成
+            return p;
+        }
+    }
 
     public static (int code, string output) SshRun(string command, int timeoutMs = 30000, bool fileContent = false)
     {

@@ -7,7 +7,10 @@ enum Paths {
     static var scriptsDir: String { Bundle.main.resourcePath.map { $0 + "/scripts" } ?? "" }
     static let python = "/usr/bin/python3"
     static var vendor: String { scriptsDir + "/_vendor" }
-    static var sshKey: String { scriptsDir + "/ssh/id_tesla" }
+    /// 本机生成的 id_tesla（不在仓库 / 发布物里；见 ssh_keys.py / issue #44）
+    static var sshKey: String {
+        NSHomeDirectory() + "/Library/Application Support/TeslaRootSSH/ssh/id_tesla"
+    }
 }
 
 enum FileRecovery {
@@ -754,6 +757,7 @@ extension Backend {
 
     // MARK: Root SSH
     func openRootSSH() {
+        Backend.ensureSSHKey()
         let inner = "ssh -i \(Paths.sshKey) -p 2200 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1"
         let esc = inner.replacingOccurrences(of: "\"", with: "\\\"")
         let osa = "tell application \"Terminal\" to do script \"\(esc)\"\ntell application \"Terminal\" to activate"
@@ -845,9 +849,17 @@ extension Backend {
 }
 
 extension Backend {
+    /// 确保本机密钥存在（缺失时用 ssh_keys.py 生成到 app 私有目录；issue #44）。
+    nonisolated static func ensureSSHKey() {
+        if FileManager.default.fileExists(atPath: Paths.sshKey) { return }
+        let cmd = "cd \(Backend.q(Paths.scriptsDir)) && \(Paths.python) \(Backend.q("ssh_keys.py"))"
+        _ = Backend.run(cmd, env: ["PYTHONPATH": Paths.vendor])
+    }
+
     // 车机上执行（经反向 SSH 隧道 2200）
     func ssh(_ inner: String, fileContent: Bool = false) async -> (Int32, String) {
-        let s = "cd \(Backend.q(Paths.scriptsDir)) && ssh -i ssh/id_tesla -p 2200 " +
+        Backend.ensureSSHKey()
+        let s = "ssh -i \(Backend.q(Paths.sshKey)) -p 2200 " +
                 "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=6 " +
                 "root@127.0.0.1 \(Backend.q(inner))"
         return await Backend.runAsync(s, fileContent: fileContent)

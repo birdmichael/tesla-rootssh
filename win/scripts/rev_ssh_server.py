@@ -3,11 +3,11 @@ import logging
 import os
 import asyncssh
 
-import ssh_keys
+import ssh_keys  # 本机生成的 host_rev_key / id_rev.pub（不在仓库里；issue #44）
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 LOG = os.path.join(BASE, "rev_ssh.log")
-KEYS = ssh_keys.ensure_keys(os.path.join(BASE, "ssh"))
+KEYS = ssh_keys.ensure_keys()
 HOST_KEY = str(KEYS["host_rev"])
 AUTH_PUB_FILE = str(KEYS["rev"]) + ".pub"
 ALLOWED_PORTS = {2200, 2201}

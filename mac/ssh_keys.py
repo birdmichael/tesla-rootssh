@@ -8,6 +8,10 @@ uncertain；不确定、不匹配、已有公钥内容无效、缺私钥只剩�
 创建时即用 os.open(..., 0o600) 独占创建（从创建起就是 0600，写入后先校验再继续），不覆盖任何
 已存在文件。ssh-keygen 不可用且私/公钥都存在时跳过校验不报错。
 三套密钥：id_tesla（PC→车机 root）、id_rev（车机→PC 反向隧道）、host_rev_key（反向 SSH 服务端）。
+
+密钥目录（上游 issue #44 / e03c40a）：仓库不再携带任何私钥；密钥放在 app 私有目录，首次运行时
+在本机用 ssh-keygen 生成（mac: ~/Library/Application Support/TeslaRootSSH/ssh；
+win: %APPDATA%\\TeslaRootSSH\\ssh）。本模块的 ensure_keys() 只在缺失时创建，不覆盖已有文件。
 """
 import os
 import platform
@@ -24,8 +28,21 @@ class SSHKeyError(RuntimeError):
 _keypair_check_cache = {}
 
 
+def appdata_dir():
+    """app 私有目录（mac: ~/Library/Application Support/TeslaRootSSH；win: %APPDATA%\\TeslaRootSSH）。"""
+    if os.name == "nt":
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+        return os.path.join(base, "TeslaRootSSH")
+    return os.path.expanduser("~/Library/Application Support/TeslaRootSSH")
+
+
+def default_dir():
+    """本机密钥目录：app 私有目录下的 ssh/（不在仓库 / 发布物里，见 issue #44）。"""
+    return os.path.join(appdata_dir(), "ssh")
+
+
 def key_paths(base=None):
-    root = Path(base) if base is not None else Path(__file__).resolve().parent / "ssh"
+    root = Path(base) if base is not None else Path(default_dir())
     return {
         "tesla": root / "id_tesla",
         "rev": root / "id_rev",
@@ -294,6 +311,38 @@ def _create_missing_pub(priv, pub, keygen):
         raise SSHKeyError('新建 SSH 公钥后校验失败（%s）：%s；已停止' % (pub, _err_text(e)))
 
 
+def _legacy_dirs():
+    """旧版本把密钥放在 scripts/ssh（随包分发）：<脚本目录>/ssh。升级后从这里迁移一次。"""
+    return [Path(__file__).resolve().parent / "ssh"]
+
+
+def _adopt_legacy_keys():
+    """默认密钥目录还没有密钥时，先尝试把旧版 scripts/ssh 的密钥原样复制过来（只复制，不删旧件）。
+    这样从旧版本升级的用户车机 authorized_keys 里的旧公钥仍然对得上，不会一升级就断连。"""
+    if all(p.exists() for p in key_paths().values()):
+        return False
+    for old in _legacy_dirs():
+        if not old.is_dir() or old.resolve() == Path(default_dir()).resolve():
+            continue
+        if not all((old / n).exists() for n in ("id_tesla", "id_rev", "host_rev_key")):
+            continue
+        try:
+            os.makedirs(default_dir(), mode=0o700, exist_ok=True)
+        except OSError:
+            return False
+        for name in ("id_tesla", "id_rev", "host_rev_key"):
+            for src in (old / name, old / (name + ".pub")):
+                dst = Path(default_dir()) / src.name
+                if src.exists() and not dst.exists():
+                    try:
+                        data = src.read_bytes()
+                        _create_exclusive_600(dst, data)
+                    except Exception:
+                        return False
+        return True
+    return False
+
+
 def ensure_keys(base=None):
     """只读校验三套密钥配对；仅缺失时创建，不替换/覆盖/删除任何已存在文件。
 
@@ -303,6 +352,15 @@ def ensure_keys(base=None):
     ssh-keygen 不可用且私/公钥都存在时跳过校验不报错。
     """
     paths = key_paths(base)
+    # 默认密钥目录（app 私有目录）首次运行时可能还不存在：只建目录，不碰已有文件
+    if base is None:
+        _adopt_legacy_keys()   # 旧版 scripts/ssh 的密钥先原样迁移过来（升级不断连）
+        paths = key_paths(base)
+        try:
+            os.makedirs(str(paths["tesla"].parent), mode=0o700, exist_ok=True)
+        except OSError as e:
+            raise SSHKeyError('无法创建 SSH 密钥目录（%s）：%s；未改动任何现有文件'
+                              % (paths["tesla"].parent, _err_text(e)))
     specs = (
         ("tesla", "tesla-usb-root-tesla"),
         ("rev", "tesla-usb-root-rev"),
@@ -351,3 +409,41 @@ def ensure_keys(base=None):
             keygen = _keygen_exe()
         _create_missing_pair(priv, pub, comment, keygen)
     return paths
+
+def ensure_key(name="tesla"):
+    """返回某个密钥文件的路径；缺失时用 ensure_keys() 创建（不覆盖已有文件、不做全量校验）。
+    用于 ssh 调用前取路径：已有密钥时只做一次存在性检查，不反复跑 ssh-keygen 校验。"""
+    key_file = key_paths()[name]
+    if key_file.exists():
+        return str(key_file)
+    _adopt_legacy_keys()
+    paths = ensure_keys()
+    return str(paths[name])
+
+
+def main():
+    """CLI：确保本机密钥存在（缺失则生成，已有则只读校验），输出密钥目录。
+    供 C# / Swift 首次运行时调用（Backend.TeslaKey / ensureSSHKey）。"""
+    import argparse
+    import json
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--json", action="store_true", help="输出 JSON（dir + 各密钥路径）")
+    a = ap.parse_args()
+    try:
+        paths = ensure_keys()
+    except SSHKeyError as e:
+        print(str(e))
+        return 1
+    if a.json:
+        print(json.dumps({"dir": default_dir(),
+                          "id_tesla": str(paths["tesla"]),
+                          "id_rev": str(paths["rev"]),
+                          "host_rev_key": str(paths["host_rev"])}))
+    else:
+        print(default_dir())
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(main())

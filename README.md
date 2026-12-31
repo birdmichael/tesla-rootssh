@@ -171,6 +171,17 @@ Tesla Root SSH 是一个面向 Windows 和 macOS 的中文桌面工具，用于�
 
 仓库提供源码和部分随包资源。macOS 的 `.app`、虚拟环境、Windows 的发布目录和内嵌 Python 运行时都在 [Git 忽略清单](.gitignore) 中。Windows 项目中的 `SelfContained` 仅针对 .NET，Python 运行时需要另行核对。
 
+## SSH 密钥
+
+车机的 root 登录私钥 **`id_tesla`**、反向隧道私钥 **`id_rev`** 和反向 SSH 服务端主机私钥 **`host_rev_key`** 都**不在仓库里**，也**不随安装包分发**。程序首次运行（打开页面、生成 `fixip.sh`、启动服务）时由 `ssh_keys.py` 在本机用 `ssh-keygen -t ed25519` 生成，放在 app 私有目录：
+
+- macOS：`~/Library/Application Support/TeslaRootSSH/ssh/`
+- Windows：`%APPDATA%\TeslaRootSSH\ssh\`
+
+只有**公钥**会被渲染进下发的 `fixip.sh` / `ssh_agent.sh`（模板占位符 `__TESLA_AUTH_PUBKEY__` / `__REV_PRIVATE_KEY__`），`id_tesla` 私钥始终留在本机，通过 2200 隧道使用。
+
+从旧版本（v1.1.10 及之前附带同一把公开私钥的版本）升级时建议轮换密钥：删除旧版本下发的公钥后，用新生成的密钥重新运行一次 `fixip.sh`（重新点「只启动 SSH 通道」或再插一次 U 盘）。
+
 ## 验证与反馈
 
 以下测试使用临时目录或模拟数据，可在仓库根目录离线核对配置保护、旧记录兼容性和恢复计数。

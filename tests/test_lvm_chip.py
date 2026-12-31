@@ -12,7 +12,9 @@ import os
 import re
 import struct
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAC_DIR = os.path.join(ROOT, "mac")
@@ -24,7 +26,30 @@ import lvm_usb as L  # noqa: E402
 ATOM_SHA = "5ea143f9b3ea60c5cdd25c66beaa4e2100bbf46bb337037cbd25649452775e2e"
 
 
-class TestLvmChip(unittest.TestCase):
+def _temp_key_dir():
+    """测试用临时密钥目录：不触碰用户真实的 app 私有密钥目录。"""
+    td = tempfile.TemporaryDirectory()
+    return td, os.path.join(td.name, "Library", "Application Support", "TeslaRootSSH", "ssh")
+
+
+_ISO = {"n": 0}
+
+
+class _KeyDirIsolation:
+    """mixin：把 lvm_usb.ssh_keys.default_dir 指向临时目录（不碰用户真实 app 私有密钥目录）。"""
+
+    def _iso(self):
+        td = tempfile.TemporaryDirectory()
+        d = os.path.join(td.name, "Library", "Application Support", "TeslaRootSSH", "ssh")
+        p = mock.patch.object(L.ssh_keys, "default_dir", return_value=d)
+        p.start()
+        self.addCleanup(p.stop)
+        self.addCleanup(td.cleanup)
+        return d
+
+
+class TestLvmChip(_KeyDirIsolation, unittest.TestCase):
+
     def test_amd_blob_untouched(self):
         b = L.blob_for_chip("amd")
         self.assertEqual(len(b), L.BLOB_BYTES)
@@ -84,6 +109,7 @@ class TestLvmChip(unittest.TestCase):
         self.assertEqual(L.chip_of_blob(b"\0" * 10752), "")
 
     def test_build_image_uses_chip_blob(self):
+        self._iso()
         raw_a, ag = L.build_image("10.0.0.5", 2222, "amd")
         raw_t, _ = L.build_image("10.0.0.5", 2222, "atom")
         self.assertEqual(len(raw_a), L.IMG_SIZE)
@@ -156,7 +182,7 @@ class TestEsp32Gadget(unittest.TestCase):
         self.assertEqual(L.RAN_MARK, ord("L"))
 
 
-class TestSectorMailbox(unittest.TestCase):
+class TestSectorMailbox(_KeyDirIsolation, unittest.TestCase):
     """扇区邮箱盘面（300.12 Atom 交接包真车验证的 f699e1e5…）：LBA 131072 = AGENT_SCRIPT 1777 B，
     LBA 131200 = 预埋命令，LBA 131264 输出、131328 状态、131329 'L'、131400..131448 调试标志。"""
 
@@ -187,6 +213,7 @@ class TestSectorMailbox(unittest.TestCase):
         self.assertTrue(raw[L.CMD_LBA * 512:].startswith(b"1\nid; uname -a"))
 
     def test_build_image_agent_mode_dispatch(self):
+        self._iso()
         raw_s, ag_s = L.build_image("10.0.0.5", 2222, "atom", "sector")
         self.assertEqual(ag_s, L.load_sector_agent())
         self.assertEqual(L.agent_kind(ag_s), "sector")

@@ -19,6 +19,11 @@ mac/app/RootSSH.app/Contents/Resources/scripts/_vendor/
 __pycache__/
 *.pyc
 
+# ── 密钥（本机生成，绝不入库；issue #44）──
+mac/ssh/
+win/scripts/ssh/
+*.pub.tmp
+
 # ── 运行时生成 ──
 mac/fixip.sh
 mac/agent_srv.log
