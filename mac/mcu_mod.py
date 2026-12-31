@@ -1021,7 +1021,10 @@ def _live_keepalive_setup_cmd():
     避免车机重启/服务重拉后 GUI_mobileCameraAccessEnabled 被抹回导致实时画面失效。
     在服务重启前调用也安全（服务起来后脚本自然会写成功）。"""
     return ("if [ ! -f %s ]; then printf '#!/bin/sh\\nwhile true; do /usr/local/bin/sdv %s true >/dev/null 2>&1; sleep 5; done\\n' > %s; chmod 755 %s; fi; "
-            "old=$(cat %s 2>/dev/null); [ -n \"$old\" ] && kill \"$old\" 2>/dev/null; "
+            "old=$(cat %s 2>/dev/null); "
+            "if [ -n \"$old\" ] && kill -0 \"$old\" 2>/dev/null && "
+            "grep -qa 'live-keepalive' \"/proc/$old/cmdline\" 2>/dev/null; then "
+            "kill \"$old\" 2>/dev/null; fi; "
             "nohup sh %s >/dev/null 2>&1 & echo $! > %s; echo live_keepalive_ready"
             % (LIVE_KA, CAM_DV, LIVE_KA, LIVE_KA, LIVE_PID, LIVE_KA, LIVE_PID))
 
@@ -1116,11 +1119,28 @@ def revert_live():
         steps.append({"step": "卸载 hermes-livestream run", "ok": uok, "detail": udet})
     ok, o, e = ssh_ok("rm -f %s %s %s; echo cleaned" % (HL_PATCHED, HL_ORIG, HL_PERSIST), timeout=30)
     steps.append({"step": "清理 hermes-livestream 副本", "ok": ok, "detail": (o or e).strip()})
-    ok, o, e = ssh_ok("p=$(cat %s 2>/dev/null); [ -n \"$p\" ] && kill \"$p\" 2>/dev/null; "
-                      "rm -f %s; /usr/local/bin/sdv %s false; echo done"
-                      % (LIVE_PID, LIVE_PID, CAM_DV), timeout=30)
-    steps.append({"step": "关闭 %s" % CAM_DV, "ok": ok, "detail": (o or e).strip()})
-    note_state("live", False)
+    # 关摄像头开关：只有确认 sdv false 的写回读成功（或明确失败）后才算关闭；
+    # 关闭失败时不能把「已关闭」写进持久状态，否则 UI 与实际不一致（摄像头隐私）。
+    # kill 前核对 PID 身份（cmdline 含 live-keepalive），防重启后 PID 复用误杀别的进程。
+    ok, o, e = ssh_ok("p=$(cat %s 2>/dev/null); "
+                      "if [ -n \"$p\" ] && kill -0 \"$p\" 2>/dev/null && "
+                      "grep -qa 'live-keepalive' \"/proc/$p/cmdline\" 2>/dev/null; then "
+                      "kill \"$p\" 2>/dev/null; fi; "
+                      "rm -f %s; /usr/local/bin/sdv %s false 2>/dev/null; "
+                      "v=$(/usr/local/bin/ldvs 2>/dev/null | awk -F, -v k=%s '$1==k{print $2; exit}'); "
+                      "echo \"cam=$v\""
+                      % (LIVE_PID, LIVE_PID, CAM_DV, CAM_DV), timeout=30)
+    camv = ""
+    for ln in (o or "").splitlines():
+        if ln.strip().startswith("cam="):
+            camv = ln.strip().split("=", 1)[1].strip().strip('"').strip("'").lower()
+    closed = ok and (camv in ("false", "0", "no") or "false" in camv)
+    steps.append({"step": "关闭 %s" % CAM_DV,
+                  "ok": closed,
+                  "detail": ((o or e).strip()[-120:] + ("（回读 cam=%s）" % (camv or "空")))})
+    bad = [s for s in steps if not s["ok"]]
+    if not bad:
+        note_state("live", False)
     return steps
 
 
@@ -2409,7 +2429,11 @@ def main():
               "msg": "实时画面已启用（需开哨兵模式；手机端要 LSPosed 模块 + patched.bundle）" if ok
                      else "实时画面有步骤失败：%s" % ", ".join(s["step"] for s in st if not s["ok"])})
     elif a.live_revert:
-        emit({"ok": True, "steps": revert_live(), "msg": "已回滚实时画面"})
+        st = revert_live()
+        bad = [x for x in st if not x.get("ok")]
+        emit({"ok": not bad, "steps": st,
+              "msg": "已回滚实时画面" if not bad else
+                     "回滚有未完成步骤：%s" % ", ".join(x["step"] for x in bad)})
     elif a.webcam_full:
         emit(apply_webcam_full(do_restart=not a.no_restart))
     elif a.webcam_full_revert:

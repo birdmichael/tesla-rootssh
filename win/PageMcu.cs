@@ -81,7 +81,7 @@ internal static class PageMcu
         var pb = new Panel { Location = new Point(8, 20), Width = 1060, Height = 200 };
         gb.Controls.Add(pb);
 
-        var subB = Ui.Sub1("六组共用 /home/tesla/car-menu/libGUI.patch 等副本（偏移互不重叠，各自启用 / 回滚互不影响）；"
+        var subB = Ui.Sub1("十组共用 /home/tesla/car-menu/libGUI.patch 等副本（偏移互不重叠，各自启用 / 回滚互不影响）；"
                          + "每次下发都是绝对目标字节并先核对原版字节，不符即中止；"
                          + "fsd-cn 下无法 100% 确认的条目安全跳过并在结果中列出。");
         subB.Location = new Point(0, 0); subB.MaximumSize = new Size(1040, 0); pb.Controls.Add(subB);

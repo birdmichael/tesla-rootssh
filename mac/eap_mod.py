@@ -132,6 +132,17 @@ getdv() {  # key -> _dv
   return 1
 }
 
+# 旧版 original.properties 是只记当时管理的键（10 键 → 11 键之后），
+# 新键没有原始记录：这种键不写 sdv（避免改了没原值可还原），revert 也会报未恢复。
+orig_has_key() {  # key
+  [ -s "$ORIG" ] || return 0
+  [ -f "$ORIG" ] || return 1
+  while IFS='=' read -r _ok _ov; do
+    [ "$_ok" = "$1" ] && return 0
+  done < "$ORIG"
+  return 1
+}
+
 setdv() {  # key value
   if [ -s "$SNAP" ]; then
     getdv "$1"
@@ -140,6 +151,7 @@ setdv() {  # key value
     cur=$("$LDVS" 2>/dev/null | grep -E "^$1," | head -1 | cut -d, -f2)
   fi
   [ "$cur" = "$2" ] && return 0
+  orig_has_key "$1" || { log "skip $1: no original value in $ORIG"; return 0; }
   "$SDV" "$1" "$2" >/dev/null 2>&1
 }
 
@@ -188,7 +200,7 @@ once() {
       return 0
     fi
   fi
-  # 每轮只调一次 ldvs 抓快照（精确过滤 10 个 EAP 键，避免扫描全车数百个 FEATURE_* 拖高 CPU）
+  # 每轮只调一次 ldvs 抓快照（精确过滤 EAP 管理的键，避免扫描全车数百个 FEATURE_* 拖高 CPU）
   "$LDVS" 2>/dev/null | grep -E "$EAP_KEY_RE" > "$SNAP"
   if [ ! -s "$SNAP" ]; then
     rm -f "$SNAP"
@@ -559,18 +571,27 @@ def revert():
         % (EAP_DIR, EAP_DISABLED, EAP_PID, EAP_PID), timeout=30)
     steps.append({"step": "停止 eap-keepalive", "ok": ok, "detail": (o or e).strip()})
 
-    # 仅还原 EAP 管理的 10 个键（不碰其它 FEATURE_*，避免误冲用户/A区配置与超时）
+    # 仅还原 EAP 管理的键（不碰其它 FEATURE_*，避免误冲用户/A区配置与超时）。
+    # 旧版 original.properties 只记了当时管理的键（10 键）；后来新增的键（VAPI_autopilotBase）
+    # 没有原值记录：这类键不盲写 "恢复"，而是单独报「未恢复项」。
     keys_case = "|".join(_all_eap_keys())
     restore_sh = (
         "while IFS='=' read -r k v; do [ -n \"$k\" ] || continue; "
         "case \"$k\" in %s) ;; *) continue ;; esac; "
         "if [ \"$k\" = VAPI_autopilot ]; then case \"$v\" in "
         "None) v=0;; Highway) v=1;; Basic) v=4;; Enhanced) v=2;; SelfDriving) v=3;; esac; fi; "
-        "%s \"$k\" \"$v\" >/dev/null 2>&1; done < %s; echo restored"
-        % (keys_case, SDV, EAP_ORIG))
+        "%s \"$k\" \"$v\" >/dev/null 2>&1; done < %s; echo restored; "
+        "for want in %s; do grep -q \"^$want=\" %s || printf 'MISSING %%s\\n' \"$want\"; done"
+        % (keys_case, SDV, EAP_ORIG, " ".join(_all_eap_keys()), EAP_ORIG))
     ok, o, e = ssh_ok(
         "if [ -f %s ]; then %s; else echo no_orig; fi" % (EAP_ORIG, restore_sh), timeout=90)
-    steps.append({"step": "还原 original.properties 原值", "ok": ok, "detail": (o or e).strip()[-300:]})
+    out_r = (o or "")
+    missing_keys = [ln.split(" ", 1)[1].strip()
+                    for ln in out_r.splitlines() if ln.startswith("MISSING ")]
+    det = (out_r or e or "").strip()
+    if missing_keys:
+        det = ("未恢复项（旧备份缺少原值，未写入）：%s；" % ", ".join(missing_keys)) + det
+    steps.append({"step": "还原 original.properties 原值", "ok": ok, "detail": det[-300:]})
 
     hok, hdet = _remove_autostart_hook()
     steps.append({"step": "移除开机自启钩子", "ok": hok, "detail": hdet[:200]})
@@ -592,8 +613,12 @@ def revert():
             trs_state.set_flag("eap", False)
         except Exception:
             pass
+    if missing_keys:
+        msg = "EAP keepalive 已停用；部分项目无原始备份未恢复：%s" % ", ".join(missing_keys)
+    else:
+        msg = "EAP keepalive 已停用并还原原值"
     return {"ok": not bad,
-            "msg": "EAP keepalive 已停用并还原原值" if not bad else "有步骤失败：%s" % ", ".join(s["step"] for s in bad),
+            "msg": msg if not bad else "有步骤失败：%s" % ", ".join(s["step"] for s in bad),
             "steps": steps}
 
 

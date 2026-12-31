@@ -110,7 +110,7 @@ Tesla Root SSH 是一个面向 Windows 和 macOS 的中文桌面工具，用于�
 
 ⑥ 页 E 区会读取车机上的 `.trs_state.json`，并单独检查 **Tailscale、车辆模型 / 全屏 UI、AllPlay** 的安装状态。自定义组件的检测结果与记录里的补丁组分开处理。重启后仍有记录或副本，不能单凭这一点判断当前运行状态。
 
-⑥ 页 B 区的说明文字仍写着“六组”。实际清单包含 **7 个库补丁组**，其中有本分支保留的静态全屏组 `fullscreen`，另有独立的服务组 `noelon`。旧版的 `extras` 和 `media` 已从当前清单移除。组清单以 [tesla_groups.py](mac/tesla_groups.py) 为准。
+⑥ 页 B 区说明文字（“十组共用”）与实际清单一致：**10 个库补丁组**（`vent` / `theater` / `drivemodes` / `drivemodes30012` / `theater30012` / `summon30012` / `otahide` / `summon` / `fsd` / 本分支保留的静态全屏组 `fullscreen`），另有独立的服务组 `noelon`。旧版的 `extras` 和 `media` 已从当前清单移除。组清单以 [tesla_groups.py](mac/tesla_groups.py) 为准。
 
 | 情况 | 当前恢复行为 |
 | --- | --- |

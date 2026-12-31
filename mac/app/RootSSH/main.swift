@@ -2378,7 +2378,7 @@ struct MCUView: View {
                 // ───────────────────────── B. 库补丁组
                 GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("六组共用 /home/tesla/car-menu/libGUI.patch 等副本（偏移互不重叠，各自启用 / 回滚互不影响）；"
+                        Text("十组共用 /home/tesla/car-menu/libGUI.patch 等副本（偏移互不重叠，各自启用 / 回滚互不影响）；"
                              + "每次下发都是绝对目标字节并先核对原版字节，不符即中止；"
                              + "fsd-cn 下无法 100% 确认的条目会安全跳过并在结果中明确列出。")
                             .font(.caption).foregroundStyle(.secondary)

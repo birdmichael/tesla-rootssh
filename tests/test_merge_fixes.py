@@ -435,7 +435,7 @@ class TestM2M3M6Fixes(unittest.TestCase):
     def test_tesla_groups_keep_fsd_cn_offsets_and_sym_names(self):
         import tesla_groups
         by_id = {g["id"]: g for g in tesla_groups.GROUPS}
-        # 本地独有 fullscreen 组（静态全屏 UI）保留在六组之后
+        # 本地独有 fullscreen 组（静态全屏 UI）保留在列表末尾
         self.assertEqual(list(by_id), ["vent", "theater", "drivemodes",
                                        "drivemodes30012", "theater30012", "summon30012",
                                        "otahide", "summon", "fsd", "fullscreen"])

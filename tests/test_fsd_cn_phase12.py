@@ -182,7 +182,7 @@ class TestPhase1Noelon(unittest.TestCase):
 
 class TestPhase1SymsAndReloc(unittest.TestCase):
     def test_groups_syms_and_moved_unique_sites(self):
-        # 本地独有 fullscreen 组（静态全屏 UI）保留在六组之后；
+        # 本地独有 fullscreen 组（静态全屏 UI）保留在列表末尾；
         # AMD 300.12 三个 only_builds 组（PR #36 移植）紧跟 drivemodes 之后
         self.assertEqual([g["id"] for g in tesla_groups.GROUPS],
                          ["vent", "theater", "drivemodes", "drivemodes30012",
@@ -1147,7 +1147,7 @@ class TestPhase2DataAndProfiles(unittest.TestCase):
         self.assertIn('junc_supported', sw)
         self.assertIn("本构建跳过", sw)
         self.assertIn("本构建无此键", sw)
-        self.assertIn("六组共用", sw)
+        self.assertIn("十组共用", sw)
         # 本地版额外在 srBusy 时禁用门限选择（保留 junc_supported 门控）
         self.assertIn('.disabled(backend.srBusy || !(srFlags["junc_supported"] as? Bool ?? true))', sw)
         self.assertNotIn("当前构建（fsd-cn）不支持路口鸟瞰", sw)
@@ -1157,7 +1157,7 @@ class TestPhase2DataAndProfiles(unittest.TestCase):
             cs = f.read()
         self.assertIn("junc_supported", cs)
         self.assertIn("路口鸟瞰（本构建跳过）", cs)
-        self.assertIn("六组共用", cs)
+        self.assertIn("十组共用", cs)
         self.assertIn('TryGetValue("junc_supported", out var js) || js', cs)
         self.assertNotIn("当前构建（fsd-cn）不支持路口鸟瞰", cs)
         self.assertNotIn("八组", cs)

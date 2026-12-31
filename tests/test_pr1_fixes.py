@@ -1363,12 +1363,12 @@ class TestUiAndParity(unittest.TestCase):
         with open(os.path.join(ROOT, "win", "PageMcu.cs"), encoding="utf-8") as f:
             cs = f.read()
         self.assertIn("/home/tesla/car-menu/libGUI.patch", cs)
-        self.assertNotIn("六组共用 /var/car-menu/libGUI.patch", cs)
+        self.assertNotIn("十组共用 /var/car-menu/libGUI.patch", cs)
         with open(os.path.join(MAC_DIR, "app", "RootSSH", "main.swift"),
                   encoding="utf-8") as f:
             sw = f.read()
         self.assertIn("/home/tesla/car-menu/libGUI.patch", sw)
-        self.assertNotIn("六组共用 /var/car-menu/libGUI.patch", sw)
+        self.assertNotIn("十组共用 /var/car-menu/libGUI.patch", sw)
 
     def test_win_page_mcu_aligns_restore_ui(self):
         with open(os.path.join(ROOT, "win", "PageMcu.cs"), encoding="utf-8") as f:

@@ -367,6 +367,7 @@ class TestCarDiagFixes(unittest.TestCase):
                     "FEATURE_actuallySmartSummonEnabled,true",
                     "FEATURE_teslaAutoparkDisabled,true",
                     "GUI_actuallySmartSummonAvailable,true",
+                    "VAPI_autopilotBase,Basic",
                 ]) + "\n")
             p = subprocess.run(["/bin/sh", script, "--once"], capture_output=True, text=True)
             self.assertEqual(p.returncode, 0, p.stderr)
@@ -713,7 +714,7 @@ done
         self.assertIn("if ! awk -v t=%s" % mcu_mod.GUI_LIB, cl_cmds[0])
         self.assertIn("layout.json", cl_cmds[0])
 
-        # 5) eap_mod: record_orig 仅记录 EAP 10 键，不记录无关 FEATURE_*；status 单次 ldvs
+        # 5) eap_mod: record_orig 仅记录 EAP 管理的键，不记录无关 FEATURE_*；status 单次 ldvs
         ka = eap_mod._keepalive_rendered()
         self.assertNotIn("FEATURE_[A-Za-z0-9_]+", ka)
         self.assertIn("EAP_IGNORE_BOOT_LOCK", ka)
