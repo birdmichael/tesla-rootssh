@@ -967,24 +967,6 @@ def apply_lib(gid, restart=True):
         return {"ok": False, "all_skipped": True, "steps": steps, "skipped": skipped,
                 "msg": "本构建下本组没有可应用的补丁条目（全部安全跳过），已中止"}
 
-    vars_ = _group_vars(gid)
-    mounted_vars = []
-
-    def _svcs():
-        return sorted({FILES[v]["svc"] for v in mounted_vars})
-
-    # 先刷新构建 profile 并核对是否有可应用条目：整组安全跳过（如 fsd-cn 的 summon）
-    # 时立即返回，不关 xpin、不复制几十 MB 副本，避免留下孤儿 lib*.patch
-    _refresh_profile(vars_)
-    pats = _eff_patches(gid)
-    skipped = _skipped_entries(gid)
-    if not pats:
-        if skipped:
-            steps.append({"step": "本构建安全跳过 %d 项" % len(skipped), "ok": True,
-                          "detail": _skipped_summary(skipped, with_reason=True, limit=300)})
-        return {"ok": False, "all_skipped": True, "steps": steps, "skipped": skipped,
-                "msg": "本构建下本组没有可应用的补丁条目（全部安全跳过），已中止"}
-
     ok, det, _skipped = mcu_mod.xpin_off()
     steps.append({"step": "关闭 xpin", "ok": ok, "detail": det})
     if not ok:
@@ -1135,8 +1117,9 @@ def apply_lib(gid, restart=True):
 def revert_lib(gid):
     g = BY_ID[gid]
     steps = []
+    # 先用所有构建的库并集识别 profile（换构建后旧 profile 的 vars 可能认不出新构建），再取本构建的库
+    _refresh_profile(_group_vars(gid, "*"))
     vars_ = _group_vars(gid)
-    _refresh_profile(vars_)
     d, err = _probe([gid])
     if d is None:
         return {"ok": False, "msg": "读取副本失败：%s" % err, "steps": steps}
