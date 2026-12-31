@@ -410,7 +410,8 @@ class FixipAndTriggerTests(unittest.TestCase):
                 shutil.copyfile(os.path.join(src_dir, "fixip.template.sh"),
                                 os.path.join(td, "fixip.template.sh"))
                 _copy_keys(os.path.join(td, "ssh"))
-                dst = make_fixip.render_fixip(td, ["192.168.50.2"], "aa:bb:cc:dd:ee:ff")
+                dst = make_fixip.render_fixip(td, ["192.168.50.2"], "aa:bb:cc:dd:ee:ff",
+                                              key_dir=os.path.join(td, "ssh"))
                 with open(dst, encoding="utf-8") as f:
                     text = f.read()
                 self.assertNotIn("__TESLA_AUTH_PUBKEY__", text)
@@ -599,27 +600,91 @@ class KeyNotInRepoTests(unittest.TestCase):
         self.assertNotIn('Path.Combine(Backend.ScriptsDir, "ssh", "id_tesla")', ph)
 
     @unittest.skipUnless(HAS_KEYGEN, "需要 ssh-keygen")
-    def test_upgrade_adopts_legacy_scripts_ssh_keys(self):
-        """旧版本 scripts/ssh 里的密钥会被原样迁到 app 私有目录（升级后车机 authorized_keys 不变）。"""
+    def test_upgrade_does_not_adopt_public_legacy_scripts_ssh_keys(self):
+        """旧版本随包 scripts/ssh 的密钥是公开过的：绝不沿用/迁移，而是生成新的本机密钥并提示轮换。"""
         import importlib.util
         with tempfile.TemporaryDirectory() as td:
             scripts = os.path.join(td, "scripts")
             os.makedirs(scripts)
             legacy = os.path.join(scripts, "ssh")
             os.makedirs(legacy)
-            ssh_keys.ensure_keys(legacy)          # 旧版本随包的密钥
+            ssh_keys.ensure_keys(legacy)          # 旧版本随包的密钥（公开过的）
+            old_priv = Path(legacy, "id_tesla").read_bytes()
+            old_pub = Path(legacy, "id_tesla.pub").read_bytes()
             shutil.copy(os.path.join(MAC, "ssh_keys.py"), os.path.join(scripts, "ssh_keys.py"))
             appdir = os.path.join(td, "app", "TeslaRootSSH")
             spec = importlib.util.spec_from_file_location("sk_pkg_legacy", os.path.join(scripts, "ssh_keys.py"))
             m = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(m)
             with mock.patch.object(m, "appdata_dir", return_value=appdir):
+                self.assertTrue(m.has_legacy_keys())
+                self.assertIn("公开", m.legacy_key_note())
                 p = m.ensure_keys()
                 self.assertEqual(Path(p["tesla"]).parent, Path(appdir) / "ssh")
-                self.assertEqual(Path(p["tesla"]).read_bytes(),
-                                 Path(legacy, "id_tesla").read_bytes())
-                self.assertEqual(Path(str(p["rev"]) + ".pub").read_bytes(),
-                                 Path(legacy, "id_rev.pub").read_bytes())
+                # 新密钥与旧的不同（未沿用公开密钥）；旧目录原样保留、未被使用
+                self.assertNotEqual(Path(p["tesla"]).read_bytes(), old_priv)
+                self.assertNotEqual(Path(str(p["tesla"]) + ".pub").read_bytes(), old_pub)
+                self.assertEqual(Path(legacy, "id_tesla").read_bytes(), old_priv)
+                self.assertEqual(Path(legacy, "id_tesla.pub").read_bytes(), old_pub)
+                # 旧目录里没有任何新文件被写入
+                self.assertEqual(Path(legacy, "id_tesla").read_bytes(), old_priv)
+                self.assertFalse(Path(appdir, "ssh", "id_tesla").samefile(Path(legacy, "id_tesla")))
+
+    @unittest.skipUnless(HAS_KEYGEN, "需要 ssh-keygen")
+    def test_partial_legacy_pub_only_never_blocks_fresh_key_generation(self):
+        """旧目录残缺（只有公钥）时也不影响本机新密钥生成：不复制旧件，不留错配文件。"""
+        with tempfile.TemporaryDirectory() as td:
+            legacy = os.path.join(td, "ssh")
+            os.makedirs(legacy)
+            Path(legacy, "id_tesla.pub").write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDummy\n")
+            appdir = os.path.join(td, "app")
+            base = os.path.join(appdir, "ssh")
+            with mock.patch.object(ssh_keys, "default_dir", return_value=base):
+                p = ssh_keys.ensure_keys()
+            self.assertEqual(Path(p["tesla"]).parent, Path(base))
+            for n in ("id_tesla", "id_rev", "host_rev_key"):
+                self.assertTrue(Path(base, n).exists(), n)
+                self.assertTrue(Path(base, n + ".pub").exists(), n)
+            # 旧目录没被写入
+            self.assertEqual(sorted(os.listdir(legacy)), ["id_tesla.pub"])
+
+    def test_csproj_excludes_sensitive_scripts_from_release(self):
+        """Windows 发布包不能带旧密钥目录 / 生成的 fixip.sh（含 id_rev 私钥）/ 其它私钥材料。"""
+        with open(os.path.join(ROOT, "win", "TeslaRootSSH.csproj"), encoding="utf-8") as f:
+            cs = f.read()
+        self.assertIn("None Remove=", cs)
+        self.assertIn("scripts/ssh/**", cs)
+        self.assertIn("scripts/**/fixip.sh", cs)
+        self.assertIn("scripts/**/*.pub", cs)
+        self.assertIn("id_tesla", cs)
+        self.assertIn("id_rev", cs)
+        self.assertIn("host_rev_key", cs)
+        # 显式 Include 也必须 Exclude，避免通配把敏感文件又加回来
+        inc = [l for l in cs.splitlines() if "scripts\\**\\*" in l]
+        self.assertTrue(inc, "找不到 scripts 的显式 None Include")
+        self.assertIn("Exclude=", inc[0])
+        self.assertIn("ssh", inc[0])
+
+    def test_generated_fixip_is_ignored_on_both_platforms(self):
+        with open(os.path.join(ROOT, ".gitignore"), encoding="utf-8") as f:
+            g = f.read()
+        self.assertIn("mac/fixip.sh", g)
+        self.assertIn("win/scripts/fixip.sh", g)
+
+    def test_readme_describes_both_rendered_key_materials_and_rotation(self):
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+            md = f.read()
+        self.assertIn("id_rev", md)
+        self.assertIn("会出现在生成的 `fixip.sh` 里", md)
+        self.assertNotIn("只有**公钥**会被渲染进", md)
+        self.assertIn("必须轮换密钥", md)
+
+    def test_render_fixip_does_not_prefer_legacy_here_ssh(self):
+        import inspect
+        src = inspect.getsource(make_fixip.render_fixip)
+        self.assertNotIn("local_ssh", src)
+        self.assertNotIn("os.path.isdir", src)
+        self.assertIn("key_dir", src)
 
     def test_build_and_scripts_use_app_private_key_dir(self):
         with open(os.path.join(MAC, "build.sh"), encoding="utf-8") as f:

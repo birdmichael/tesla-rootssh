@@ -24,8 +24,9 @@ mac/ssh/
 win/scripts/ssh/
 *.pub.tmp
 
-# ── 运行时生成 ──
+# ── 运行时生成（fixip.sh 含 id_rev 私钥，属敏感文件，绝不入库）──
 mac/fixip.sh
+win/scripts/fixip.sh
 mac/agent_srv.log
 mac/rev_ssh.log
 mac/job.txt

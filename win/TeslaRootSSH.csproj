@@ -14,8 +14,12 @@
     <SelfContained>true</SelfContained>
     <PublishSingleFile>false</PublishSingleFile>
   </PropertyGroup>
+  <!-- 敏感文件绝不进发布包：旧密钥目录（升级残留）、本机生成的 fixip.sh（含 id_rev 私钥）、
+       本机密钥/证书材料；SDK 默认 None 通配（**/*）会把它们列进来，必须显式 Remove。
+       密钥在 app 私有目录（%APPDATA%\TeslaRootSSH\ssh）本机生成，见 ssh_keys.py / issue #44。 -->
   <ItemGroup>
+    <None Remove="scripts/ssh/**;scripts/**/fixip.sh;scripts/**/*.pub;scripts/**/id_tesla;scripts/**/id_rev;scripts/**/host_rev_key;scripts/**/*.pem;scripts/**/*.key;scripts/**/identity.pk8;scripts/**/certificate.p7b" />
     <None Include="catalog.tsv" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="scripts\**\*" Exclude="scripts\**\identity.pk8;scripts\**\certificate.p7b" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="scripts\**\*" Exclude="scripts\**\ssh\**;scripts\**\fixip.sh;scripts\**\*.pub;scripts\**\id_tesla;scripts\**\id_rev;scripts\**\host_rev_key;scripts\**\*.pem;scripts\**\*.key;scripts\**\identity.pk8;scripts\**\certificate.p7b" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

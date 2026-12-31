@@ -12,6 +12,8 @@ uncertain；不确定、不匹配、已有公钥内容无效、缺私钥只剩�
 密钥目录（上游 issue #44 / e03c40a）：仓库不再携带任何私钥；密钥放在 app 私有目录，首次运行时
 在本机用 ssh-keygen 生成（mac: ~/Library/Application Support/TeslaRootSSH/ssh；
 win: %APPDATA%\\TeslaRootSSH\\ssh）。本模块的 ensure_keys() 只在缺失时创建，不覆盖已有文件。
+旧版本随包的 scripts/ssh 密钥曾在发行版中公开，**绝不沿用、也不自动迁移**（legacy_key_note()
+只给出轮换提示）；升级用户一律使用 app 私有目录中新生成的密钥。
 """
 import os
 import platform
@@ -311,36 +313,32 @@ def _create_missing_pub(priv, pub, keygen):
         raise SSHKeyError('新建 SSH 公钥后校验失败（%s）：%s；已停止' % (pub, _err_text(e)))
 
 
-def _legacy_dirs():
-    """旧版本把密钥放在 scripts/ssh（随包分发）：<脚本目录>/ssh。升级后从这里迁移一次。"""
+def legacy_key_dirs():
+    """旧版本把密钥放在 scripts/ssh（随包分发，即公开过的那把）：<脚本目录>/ssh。"""
     return [Path(__file__).resolve().parent / "ssh"]
 
 
-def _adopt_legacy_keys():
-    """默认密钥目录还没有密钥时，先尝试把旧版 scripts/ssh 的密钥原样复制过来（只复制，不删旧件）。
-    这样从旧版本升级的用户车机 authorized_keys 里的旧公钥仍然对得上，不会一升级就断连。"""
-    if all(p.exists() for p in key_paths().values()):
-        return False
-    for old in _legacy_dirs():
-        if not old.is_dir() or old.resolve() == Path(default_dir()).resolve():
-            continue
-        if not all((old / n).exists() for n in ("id_tesla", "id_rev", "host_rev_key")):
-            continue
+def has_legacy_keys():
+    """旧版本随包的明文密钥目录是否还在（仅用于提示轮换，绝不沿用这些已公开的密钥）。"""
+    for old in legacy_key_dirs():
         try:
-            os.makedirs(default_dir(), mode=0o700, exist_ok=True)
+            if old.resolve() == Path(default_dir()).resolve():
+                continue
         except OSError:
-            return False
-        for name in ("id_tesla", "id_rev", "host_rev_key"):
-            for src in (old / name, old / (name + ".pub")):
-                dst = Path(default_dir()) / src.name
-                if src.exists() and not dst.exists():
-                    try:
-                        data = src.read_bytes()
-                        _create_exclusive_600(dst, data)
-                    except Exception:
-                        return False
-        return True
+            pass
+        if old.is_dir() and all((old / n).exists() for n in ("id_tesla", "id_rev", "host_rev_key")):
+            return True
     return False
+
+
+def legacy_key_note():
+    """有旧版随包密钥在场时的迁移提示：它们是公开过的，必须轮换，不能沿用。"""
+    if not has_legacy_keys():
+        return ""
+    return ("检测到旧版本随包密钥（%s）。这些密钥曾在旧发行版中公开，不能继续使用；"
+            "本工具已在 app 私有目录生成本机新密钥，旧目录未改动、也不会被使用。"
+            "请把新 fixip.sh 再下发到车机一次（重做 U 盘触发 / 重跑 fixip.sh），让车机换上新的 "
+            "authorized_keys 与 id_rev，再删除旧目录。" % legacy_key_dirs()[0])
 
 
 def ensure_keys(base=None):
@@ -352,9 +350,9 @@ def ensure_keys(base=None):
     ssh-keygen 不可用且私/公钥都存在时跳过校验不报错。
     """
     paths = key_paths(base)
-    # 默认密钥目录（app 私有目录）首次运行时可能还不存在：只建目录，不碰已有文件
+    # 默认密钥目录（app 私有目录）首次运行时可能还不存在：只建目录，不碰已有文件。
+    # 旧版 scripts/ssh 的随包密钥是公开过的，绝不沿用（见 legacy_key_note()），一律生成新密钥。
     if base is None:
-        _adopt_legacy_keys()   # 旧版 scripts/ssh 的密钥先原样迁移过来（升级不断连）
         paths = key_paths(base)
         try:
             os.makedirs(str(paths["tesla"].parent), mode=0o700, exist_ok=True)
@@ -416,7 +414,6 @@ def ensure_key(name="tesla"):
     key_file = key_paths()[name]
     if key_file.exists():
         return str(key_file)
-    _adopt_legacy_keys()
     paths = ensure_keys()
     return str(paths[name])
 
@@ -434,13 +431,19 @@ def main():
     except SSHKeyError as e:
         print(str(e))
         return 1
+    note = legacy_key_note()
     if a.json:
-        print(json.dumps({"dir": default_dir(),
-                          "id_tesla": str(paths["tesla"]),
-                          "id_rev": str(paths["rev"]),
-                          "host_rev_key": str(paths["host_rev"])}))
+        d = {"dir": default_dir(),
+             "id_tesla": str(paths["tesla"]),
+             "id_rev": str(paths["rev"]),
+             "host_rev_key": str(paths["host_rev"])}
+        if note:
+            d["legacy_note"] = note
+        print(json.dumps(d, ensure_ascii=False))
     else:
         print(default_dir())
+        if note:
+            print(note)
     return 0
 
 

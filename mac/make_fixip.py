@@ -32,14 +32,15 @@ def _to_lf(text):
     return text.replace('\r\n', '\n').replace('\r', '\n')
 
 
-def render_fixip(here, ips, mac=None):
+def render_fixip(here, ips, mac=None, key_dir=None):
+    """用本机 IP/MAC + 本机密钥渲染 fixip.template.sh → fixip.sh。
+    密钥目录默认 app 私有目录（本机生成，issue #44）；key_dir 仅供测试/调用方指定。
+    旧版随包的 scripts/ssh 密钥是公开过的，绝不沿用（ssh_keys.legacy_key_note() 会提示轮换）。"""
     if not ips:
         raise ValueError('没找到局域网 IPv4，检查网络连接')
     if mac is None:
         mac = _auto_mac()
-    # 密钥默认在 app 私有目录（本机生成，issue #44）；若 here/ssh 下已有密钥（旧安装 / 测试）则用那份
-    local_ssh = os.path.join(here, 'ssh')
-    keys = ssh_keys.ensure_keys(local_ssh) if os.path.isdir(local_ssh) else ssh_keys.ensure_keys()
+    keys = ssh_keys.ensure_keys(key_dir)
     tesla_pub = ssh_keys.pub_material(
         Path(str(keys['tesla']) + '.pub').read_text(encoding='utf-8')).strip()
     rev_priv = Path(keys['rev']).read_text(encoding='utf-8').strip()
@@ -87,6 +88,14 @@ def main():
     print('    PC_IPS =', ' '.join(ips))
     print('    PC_MAC =', mac)
     print('    path   =', dst)
+    print('    keys   =', ssh_keys.default_dir())
+    note = ssh_keys.legacy_key_note()
+    if note:
+        sys.stderr.write('[!] %s\n' % note)
+    print('    keys   =', ssh_keys.default_dir())
+    note = ssh_keys.legacy_key_note()
+    if note:
+        sys.stderr.write('[!] %s\n' % note)
 
 
 if __name__ == '__main__':

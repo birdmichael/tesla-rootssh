@@ -178,9 +178,9 @@ Tesla Root SSH 是一个面向 Windows 和 macOS 的中文桌面工具，用于�
 - macOS：`~/Library/Application Support/TeslaRootSSH/ssh/`
 - Windows：`%APPDATA%\TeslaRootSSH\ssh\`
 
-只有**公钥**会被渲染进下发的 `fixip.sh` / `ssh_agent.sh`（模板占位符 `__TESLA_AUTH_PUBKEY__` / `__REV_PRIVATE_KEY__`），`id_tesla` 私钥始终留在本机，通过 2200 隧道使用。
+渲染进下发的 `fixip.sh` / `ssh_agent.sh`（模板占位符 `__TESLA_AUTH_PUBKEY__` / `__REV_PRIVATE_KEY__`）的是：`id_tesla.pub`（操作员公钥，写进车机 `authorized_keys`）和 `id_rev` 私钥（车机反向连 PC 用，**会出现在生成的 `fixip.sh` 里**，属于敏感文件，请勿分享或提交）。`id_tesla` 私钥始终留在本机，通过 2200 隧道使用，不会写进任何下发脚本。
 
-从旧版本（v1.1.10 及之前附带同一把公开私钥的版本）升级时建议轮换密钥：删除旧版本下发的公钥后，用新生成的密钥重新运行一次 `fixip.sh`（重新点「只启动 SSH 通道」或再插一次 U 盘）。
+从旧版本（v1.1.10 及之前附带同一把公开私钥的版本）升级时**必须轮换密钥**：旧版随包的 `scripts/ssh` 密钥已公开，程序不再沿用（检测到会提示），而是直接使用新生成的本机密钥。轮换步骤：用新生成的 `fixip.sh` 再下发一次到车机（重新点「只启动 SSH 通道」或重做 U 盘触发），让车机换上新的 `authorized_keys` 与 `id_rev`，再删除旧版残留的 `scripts/ssh` 目录。生成的 `fixip.sh`（含 `id_rev` 私钥）已被 `.gitignore` 忽略，也已被 Windows 项目排除在发布包之外。
 
 ## 验证与反馈
 

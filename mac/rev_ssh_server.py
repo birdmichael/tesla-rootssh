@@ -20,6 +20,9 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(message)s",
     encoding="utf-8",
 )
+_note = ssh_keys.legacy_key_note()
+if _note:
+    logging.warning(_note)
 
 class RevSSHServer(asyncssh.SSHServer):
     def connection_made(self, conn):

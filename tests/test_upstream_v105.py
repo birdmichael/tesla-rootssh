@@ -76,7 +76,8 @@ class FixipLFTests(unittest.TestCase):
                 return original_open(path, mode, *args, **kwargs)
 
             with mock.patch("builtins.open", side_effect=windows_text_open):
-                dst = make_fixip.render_fixip(td, ["192.168.50.2"], "AA:BB:CC:DD:EE:FF")
+                dst = make_fixip.render_fixip(td, ["192.168.50.2"], "AA:BB:CC:DD:EE:FF",
+                                              key_dir=os.path.join(td, "ssh"))
             data = Path(dst).read_bytes()
             self.assertNotIn(b"\r", data)
             self.assertNotIn(b"\r\n", data)
@@ -93,7 +94,8 @@ class FixipLFTests(unittest.TestCase):
                 shutil.copyfile(os.path.join(src_dir, "fixip.template.sh"),
                                 os.path.join(td, "fixip.template.sh"))
                 _copy_keys(os.path.join(td, "ssh"))
-                dst = make_fixip.render_fixip(td, ["192.168.50.2"], "aa:bb:cc:dd:ee:ff")
+                dst = make_fixip.render_fixip(td, ["192.168.50.2"], "aa:bb:cc:dd:ee:ff",
+                                              key_dir=os.path.join(td, "ssh"))
                 self.assertNotIn(b"\r", Path(dst).read_bytes(), src_dir)
                 self.assertEqual(subprocess.run(["sh", "-n", dst]).returncode, 0)
 

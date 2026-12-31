@@ -372,6 +372,9 @@ def cmd_build(ips, port, out, chip=CHIP_AMD, agent="ssh", cmd=AGENT_DEFAULT_CMD,
          "hosts": hosts, "port": int(port), "agent": agent, "agent_bytes": len(ag),
          "agent_sha256": hashlib.sha256(ag).hexdigest(),
          "chip": chip, "blob_sha256": blob_sha256(chip)}
+    note = ssh_keys.legacy_key_note()
+    if note:
+        r["legacy_note"] = note
     if agent == "sector":
         r["cmd"] = cmd
         r["cmd_id"] = int(cid)
