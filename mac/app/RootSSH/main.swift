@@ -1394,11 +1394,14 @@ struct AllPlayView: View {
                 Text("仅适用于 Intel Atom MCU2。安装前请挂入 P 挡，并在①页确认 SSH 通道已连通。")
                 GroupBox {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text("自动获取 AllPlay 最新正式版的完整包，无需登录 GitHub。安装前会复核版本和 SHA-256。")
+                        Text("无需登录 GitHub。下载并校验可在连接车机前完成，也可以直接检查安装条件。")
                             .foregroundStyle(.secondary)
                         HStack(spacing: 10) {
                             Button("刷新最新版本") {
                                 Task { await backend.allPlay("latest", message: "正在查询 GitHub Releases…") }
+                            }
+                            Button("下载并校验") {
+                                Task { await backend.allPlay("verify", message: "正在下载并校验最新完整包…") }
                             }
                             Button("检查安装条件") {
                                 Task { await backend.allPlay("check", message: "正在校验安装包并检查车机…") }
@@ -1415,7 +1418,7 @@ struct AllPlayView: View {
                             .frame(maxWidth: .infinity, minHeight: 86, alignment: .topLeading)
                             .padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
                     }.padding(10)
-                } label: { Label("Atom 2026.2.11 · full", systemImage: "shippingbox") }
+                } label: { Label("AllPlay 最新正式版", systemImage: "shippingbox") }
                 Text("安装后如何生效").font(.headline)
                 Text("首次安装写入 /tmp/allplay-tesla，重启后失效。已有受支持的自启安装会更新持久副本，下次按原方式启动时生效。安装包不含 MFi 身份文件。")
                 Text("上游启动流程可能重启中控和蓝牙、屏蔽 OTA，并向 U 盘写入诊断数据。启动前请阅读项目说明。")

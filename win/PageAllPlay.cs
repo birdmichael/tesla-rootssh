@@ -22,14 +22,15 @@ internal static class PageAllPlay
 
         Add(Ui.H1("AllPlay · 无线 CarPlay"));
         Add(Ui.Text("仅适用于 Intel Atom MCU2。安装前请挂入 P 挡，并在①页确认 SSH 通道已连通。"));
-        Add(Ui.Group("Atom 2026.2.11 · full"));
-        Add(Ui.Sub1("自动获取 AllPlay 最新正式版的完整包，无需登录 GitHub。安装前会复核版本和 SHA-256。"));
+        Add(Ui.Group("AllPlay 最新正式版"));
+        Add(Ui.Sub1("无需登录 GitHub。下载并校验可在连接车机前完成，也可以直接检查安装条件。"));
         var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
         var latest = Ui.Btn("刷新最新版本", 130);
+        var verify = Ui.Btn("下载并校验", 130);
         var check = Ui.Btn("检查安装条件", 150);
         var install = Ui.Primary("安装 / 更新", 150);
         install.Enabled = false;
-        buttons.Controls.AddRange([latest, check, install]);
+        buttons.Controls.AddRange([latest, verify, check, install]);
         Add(buttons);
         var output = new TextBox
         {
@@ -88,6 +89,7 @@ internal static class PageAllPlay
         panel.HandleCreated += QueryOnFirstShow;
         panel.VisibleChanged += QueryOnFirstShow;
         latest.Click += async (_, _) => await Run("latest", "正在查询 GitHub Releases…");
+        verify.Click += async (_, _) => await Run("verify", "正在下载并校验最新完整包…");
         check.Click += async (_, _) => await Run("check", "正在校验安装包并检查车机…");
         install.Click += async (_, _) =>
         {

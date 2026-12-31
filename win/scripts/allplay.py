@@ -89,11 +89,18 @@ def fetch(url, limit):
 def latest():
     release = json.loads(fetch(LATEST, 1024 * 1024))
     tag = release.get("tag_name", "")
-    require(release.get("draft") is False and release.get("prerelease") is False
-            and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", tag), "未找到有效的正式 Release。")
+    require(release.get("draft") is False and release.get("prerelease") is False,
+            "未找到有效的正式 Release。")
+    # The publisher tags atom-<run number>-<short SHA> and targets the full SHA.
+    # Trust GitHub's Latest selection: a slower, older build may be published later.
+    commit = release.get("target_commitish", "")
+    match = re.fullmatch(r"atom-([1-9][0-9]*)-([0-9a-f]{10})", tag)
+    require(match and re.fullmatch(r"[0-9a-f]{40}", commit) and commit.startswith(match[2]),
+            "最新 Release 的标签与发布提交不匹配。")
     assets = release["assets"]
-    packages = [a for a in assets if re.fullmatch(re.escape(PREFIX) + r"[0-9a-f]{40}\.tar\.gz", a["name"])]
-    require(len(packages) == 1, "最新 Release 缺少唯一的 Atom 2026.2.11 full 完整包。")
+    name = PREFIX + commit + ".tar.gz"
+    packages = [a for a in assets if a["name"] == name]
+    require(len(packages) == 1, "最新 Release 缺少与发布提交匹配的 Atom 2026.2.11 full 完整包。")
     package = packages[0]
     checksums = [a for a in assets if a["name"] == package["name"] + ".sha256"]
     require(len(checksums) == 1, "最新 Release 缺少匹配的 SHA-256 校验文件。")
@@ -104,7 +111,7 @@ def latest():
                 "Release 文件状态、大小或来源异常。")
     require(re.fullmatch("sha256:[0-9a-f]{64}", package.get("digest") or ""),
             "Release 缺少有效的 SHA-256 摘要。")
-    return dict(package, tag=tag, checksum_url=checksums[0]["browser_download_url"])
+    return dict(package, tag=tag, commit=commit, checksum_url=checksums[0]["browser_download_url"])
 
 
 def verify(artifact, data):
@@ -145,6 +152,7 @@ set -eu
 fail() { echo "ERROR=$1"; exit 1; }
 [ "$(uname -m)" = x86_64 ] && grep -qi 'model name.*Intel.*Atom' /proc/cpuinfo ||
     fail '仅支持 Intel Atom MCU2。'
+command -v sha256sum >/dev/null || fail '车机缺少 sha256sum，无法校验安装包。'
 pid=$(cat /run/service/qtcar/qtcar.pid) || fail '未找到运行中的 QtCar。'
 case "$pid" in ''|*[!0-9]*) fail 'QtCar 状态异常。';; esac
 check_lib() {
@@ -226,7 +234,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 cat > "$work/package.tgz" || fail '上传失败，请检查车机空间。'
-actual=$(sha256sum "$work/package.tgz")
+actual=$(sha256sum "$work/package.tgz") || fail '车机无法计算安装包的 SHA-256。'
 [ "${actual%% *}" = "$digest" ] || fail '车机端安装包校验失败。'
 (umask 022 && tar -xozf "$work/package.tgz" -C "$work") || fail '解包失败，请检查车机空间。'
 new=$work/allplay-tesla
@@ -263,8 +271,8 @@ def remote(cmd, data=b""):
 
 def run(action, expected=None):
     artifact = latest()
-    sha = artifact["name"][len(PREFIX):-len(".tar.gz")]
-    version = "Atom 2026.2.11 full  ·  " + artifact["tag"]
+    sha = artifact["commit"]
+    version = artifact["tag"] + "  ·  Intel Atom 2026.2.11 完整包"
     if action == "latest":
         return {"msg": "最新 Release  " + version + "\n" + artifact["name"] +
                 "\n%.2f MiB  ·  SHA-256 %s…" % (artifact["size"] / 1048576, artifact["digest"][7:23])}
@@ -275,8 +283,9 @@ def run(action, expected=None):
     if not cached:
         remember(data)
     if action == "verify":
-        return {"msg": version + ("（缓存命中）" if cached else "（已下载）") +
-                "已通过 SHA-256、文件清单和 Build ID 清单校验。"}
+        source = "已复用与最新版一致的缓存" if cached else "已下载最新完整包"
+        return {"msg": version + "\n" + source + "，SHA-256、文件清单和 Build ID 清单校验通过。"
+                "\n本次仅校验安装包。安装前请检查安装条件。"}
 
     checks = "".join("check_lib %s %s\n" % (lib, ids[key]) for key, lib in LIBS.items())
     probe = PREFLIGHT + checks + TARGET

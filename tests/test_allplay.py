@@ -37,7 +37,7 @@ def package(extra=None):
         if extra:
             tar.addfile(extra)
     raw = data.getvalue()
-    return dict(name=NAME, id=22, tag=TAG, state="uploaded", size=len(raw),
+    return dict(name=NAME, id=22, tag=TAG, commit=SHA, state="uploaded", size=len(raw),
                 browser_download_url=URL, checksum_url=URL + ".sha256",
                 digest="sha256:" + hashlib.sha256(raw).hexdigest()), raw
 
@@ -60,16 +60,29 @@ class PackageTests(unittest.TestCase):
         hosted = dict(item, name=NAME.replace("-full-", "-hosted-"))
         sha = dict(name=NAME + ".sha256", size=145, state="uploaded",
                    browser_download_url=URL + ".sha256")
-        release = dict(tag_name=TAG, draft=False, prerelease=False, assets=[hosted, item, sha])
+        release = dict(tag_name=TAG, target_commitish=SHA, draft=False, prerelease=False, assets=[hosted, item, sha])
         with mock.patch.object(ap, "fetch", side_effect=[json.dumps(release), checksum(item), data]) as fetch:
             self.assertIn(SHA[:10], ap.run("verify")["msg"])
             self.assertEqual(fetch.call_args_list[0].args[0], "https://api.github.com/repos/" + ap.REPO + "/releases/latest")
         for changes in (dict(draft=True), dict(prerelease=True), dict(assets=[hosted, sha]),
+                        dict(tag_name="atom-12-aaaaaaaaaa"), dict(tag_name="v1"),
+                        dict(target_commitish="main"), dict(target_commitish=SHA[:10] + "a" * 30),
                         dict(assets=[item]), dict(assets=[item, item, sha]),
                         dict(assets=[dict(item, browser_download_url="https://example.org/foreign"), sha])):
             with mock.patch.object(ap, "fetch", return_value=json.dumps(dict(release, **changes))):
                 with self.assertRaises(ValueError):
                     ap.latest()
+
+    def test_release_download_does_not_require_vehicle_or_cli(self):
+        item, data = package()
+        with mock.patch.object(ap, "latest", return_value=item), \
+                mock.patch.object(ap, "fetch", side_effect=[checksum(item), data]), \
+                mock.patch.object(ap, "remote", side_effect=AssertionError("vehicle")), \
+                mock.patch.object(subprocess, "run", side_effect=AssertionError("command")):
+            result = ap.run("verify")
+        self.assertIn(TAG, result["msg"])
+        self.assertNotIn("token", result)
+        self.assertEqual(self.cache.read_bytes(), data)
 
     def test_query_shows_artifact_without_download(self):
         item, _ = package()
@@ -84,7 +97,7 @@ class PackageTests(unittest.TestCase):
                 mock.patch.object(ap, "fetch", side_effect=[checksum(item), data, checksum(item)]) as download:
             self.assertIn("已下载", ap.run("verify")["msg"])
             self.assertEqual(self.cache.read_bytes(), data)
-            self.assertIn("缓存命中", ap.run("verify")["msg"])
+            self.assertIn("已复用", ap.run("verify")["msg"])
             self.assertEqual(lookup.call_count, 2)
             self.assertEqual(download.call_args_list.count(mock.call(URL, ap.LIMIT)), 1)
             lookup.side_effect = ValueError("offline")
@@ -117,6 +130,10 @@ class PackageTests(unittest.TestCase):
                          (ROOT / "win/scripts/allplay.py").read_bytes())
         for name in ("mac/build.sh", "mac/app/RootSSH/main.swift", "win/PageAllPlay.cs"):
             self.assertIn("allplay.py", (ROOT / name).read_text())
+        for name in ("mac/app/RootSSH/main.swift", "win/PageAllPlay.cs"):
+            view = (ROOT / name).read_text()
+            self.assertIn("下载并校验", view)
+            self.assertIn('"verify"', view)
 
 
 @unittest.skipUnless(Path("/bin/sh").is_file() and shutil.which("sha256sum"), "requires sh and sha256sum")
@@ -226,6 +243,12 @@ class InstallTests(unittest.TestCase):
         (self.home / "autostart.sh").write_text("# /home/allplay-tesla/live\necho alive")
         with self.assertRaisesRegex(ValueError, "布局不受支持"):
             ap.run("check")
+
+    def test_missing_checksum_tool_stops_before_upload(self):
+        self.fault = 'command() { return 1; }\n'
+        with self.assertRaisesRegex(ValueError, "缺少 sha256sum"):
+            ap.run("check")
+        self.assertEqual(self.uploads, 0)
 
     def test_remote_checksum_failure_keeps_live(self):
         live = self.existing()

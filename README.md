@@ -131,9 +131,9 @@ Tesla Root SSH 是一个面向 Windows 和 macOS 的中文桌面工具，用于�
 
 ## AllPlay 安装
 
-⑦ 页打开时查询 [AllPlay 最新正式 Release](https://github.com/birdmichael/allplay-tesla/releases/latest)，显示版本标签、文件名、大小和 SHA-256 摘要。查询和下载均无需 GitHub 账号或 GitHub CLI。
+⑦ 页打开时查询 [AllPlay 最新正式 Release](https://github.com/birdmichael/allplay-tesla/releases/latest)，显示版本标签、文件名、大小和 SHA-256 摘要。查询和下载均无需 GitHub 账号或 GitHub CLI。可先点 **下载并校验**，无需连接车机。
 
-1. 安全驻车并挂入 P 挡，确认①页 SSH 通道已连通。点 **检查安装条件**。程序选择最新 Release 中唯一的 Atom 2026.2.11 `full` 包，核对 GitHub 摘要、同名 `.sha256` 文件、下载文件及包内清单，再检查车机 CPU 和 QtCar 加载的三个库的 Build ID。
+1. 安全驻车并挂入 P 挡，确认①页 SSH 通道已连通。点 **检查安装条件**。程序按 GitHub 标记的 Latest 选择正式版，核对 `atom-运行编号-提交号前10位` 标签和目标提交，选择文件名含该完整提交号的 Atom 2026.2.11 `full` 包，核对 GitHub 摘要、同名 `.sha256` 文件、下载文件及包内清单，再检查车机 CPU 和 QtCar 加载的三个库的 Build ID。
 2. 核对预览中的版本和目录，点 **安装 / 更新**。程序再次获取最新发布信息。如果版本、产物或车机状态已变化，需要重新确认。已有安装的 `identity/`、`phone-state/`、`wired-pair/` 会保留，旧目录备份位置显示在结果中。请妥善保管备份，其中可能包含私钥及配对数据。
 
 应用不附带固定版本。每次都先联网查询，只有缓存文件大小和 SHA-256 与最新发布的完整包一致才复用。查询失败或缺少匹配文件时停止，不回退到旧版本或 Actions 产物。
