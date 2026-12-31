@@ -132,13 +132,16 @@ getdv() {  # key -> _dv
   return 1
 }
 
-# 旧版 original.properties 是只记当时管理的键（10 键 → 11 键之后），
-# 新键没有原始记录：这种键不写 sdv（避免改了没原值可还原），revert 也会报未恢复。
-orig_has_key() {  # key
-  [ -s "$ORIG" ] || return 0
+# original.properties 是原始值备份：没有备份文件、文件为空、缺该键、或该键值为空，
+# 都算「没有可还原的原值」→ 不写 sdv（改了就还原不了），revert 也会报未恢复。
+# （旧版备份只记当时管理的 10 键，后来新增的键没有记录，同样按缺键处理。）
+orig_has_key() {  # key -> 0 = 有非空原值可还原
   [ -f "$ORIG" ] || return 1
+  [ -s "$ORIG" ] || return 1
   while IFS='=' read -r _ok _ov; do
-    [ "$_ok" = "$1" ] && return 0
+    [ "$_ok" = "$1" ] || continue
+    [ -n "$_ov" ] || return 1
+    return 0
   done < "$ORIG"
   return 1
 }
@@ -584,14 +587,21 @@ def revert():
         "for want in %s; do grep -q \"^$want=\" %s || printf 'MISSING %%s\\n' \"$want\"; done"
         % (keys_case, SDV, EAP_ORIG, " ".join(_all_eap_keys()), EAP_ORIG))
     ok, o, e = ssh_ok(
-        "if [ -f %s ]; then %s; else echo no_orig; fi" % (EAP_ORIG, restore_sh), timeout=90)
+        "if [ -f %s ] && [ -s %s ]; then %s; else echo no_orig; fi"
+        % (EAP_ORIG, EAP_ORIG, restore_sh), timeout=90)
     out_r = (o or "")
+    no_orig = "no_orig" in out_r
     missing_keys = [ln.split(" ", 1)[1].strip()
                     for ln in out_r.splitlines() if ln.startswith("MISSING ")]
     det = (out_r or e or "").strip()
     if missing_keys:
         det = ("未恢复项（旧备份缺少原值，未写入）：%s；" % ", ".join(missing_keys)) + det
-    steps.append({"step": "还原 original.properties 原值", "ok": ok, "detail": det[-300:]})
+    # 完全没有原始备份（文件不存在或为空）：没有任何原值可还原 → 该步判失败，
+    # 不清启用记录（后续追溯未恢复配置还要靠它），整体 revert 报未完全完成。
+    step_ok = bool(ok and not no_orig)
+    if no_orig:
+        det = "没有原始备份 original.properties（不存在或为空），无法还原原值；" + det
+    steps.append({"step": "还原 original.properties 原值", "ok": step_ok, "detail": det[-300:]})
 
     hok, hdet = _remove_autostart_hook()
     steps.append({"step": "移除开机自启钩子", "ok": hok, "detail": hdet[:200]})
@@ -613,13 +623,13 @@ def revert():
             trs_state.set_flag("eap", False)
         except Exception:
             pass
-    if missing_keys:
+    if bad:
+        msg = "有步骤失败：%s" % ", ".join(s["step"] for s in bad)
+    elif missing_keys:
         msg = "EAP keepalive 已停用；部分项目无原始备份未恢复：%s" % ", ".join(missing_keys)
     else:
         msg = "EAP keepalive 已停用并还原原值"
-    return {"ok": not bad,
-            "msg": msg if not bad else "有步骤失败：%s" % ", ".join(s["step"] for s in bad),
-            "steps": steps}
+    return {"ok": not bad, "msg": msg, "steps": steps}
 
 
 def main():

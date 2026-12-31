@@ -151,12 +151,13 @@ def emit(o):
 
 
 def note_state(key, on=True):
-    """记录「已启用过的模块」，供车机重启后 restore.py 一键重放。失败不挡主流程。"""
+    """记录「已启用过的模块」，供车机重启后 restore.py 一键重放。
+    返回是否真的写成功（调用方可在关键路径上据此判断状态是否一致）；异常不抛出。"""
     try:
         import trs_state
-        trs_state.set_flag(key, on)
+        return bool(trs_state.set_flag(key, on))
     except Exception:
-        pass
+        return False
 
 
 def _state_flag(key):
@@ -1134,13 +1135,17 @@ def revert_live():
     for ln in (o or "").splitlines():
         if ln.strip().startswith("cam="):
             camv = ln.strip().split("=", 1)[1].strip().strip('"').strip("'").lower()
-    closed = ok and (camv in ("false", "0", "no") or "false" in camv)
+    # 严格判定：只有明确为 false / 0 / no 才算已关闭（"not_false" 之类不能算）。
+    closed = ok and (camv in ("false", "0", "no"))
     steps.append({"step": "关闭 %s" % CAM_DV,
                   "ok": closed,
                   "detail": ((o or e).strip()[-120:] + ("（回读 cam=%s）" % (camv or "空")))})
     bad = [s for s in steps if not s["ok"]]
     if not bad:
-        note_state("live", False)
+        if not note_state("live", False):
+            # 车机关闭成功但持久化记录没清掉 → 报告出来，别让 UI 与记录不一致
+            steps.append({"step": "更新恢复记录（live=false）", "ok": False,
+                          "detail": "状态记录写入失败：trs_state 不可用或写盘失败"})
     return steps
 
 

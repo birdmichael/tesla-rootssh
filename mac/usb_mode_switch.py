@@ -105,11 +105,26 @@ def dashcam(dev, yes):
         print(json.dumps({'ok': False, 'mode': 'dashcam', 'device': dev,
                           'output': out[-1500:]}, ensure_ascii=False))
         return 1
-    # 格式化后设备节点可能漂移：重新按卷名定位挂载点，并核对卷所属的整盘 == 目标盘
-    okm, mout = run(['diskutil', 'mount', dev], timeout=60)
+    # 格式化后设备节点可能漂移：重新按卷名定位挂载点，并核对卷所属的整盘 == 目标盘。
+    # mount 是「挂单个卷」的命令（传整盘设备不符合 diskutil 用法）；
+    # 整盘挂载用 mountDisk（挂该盘所有可挂载卷），失败/已挂载再退回按卷名/设备节点挂。
+    okm, mout = run(['diskutil', 'mountDisk', dev], timeout=60)
     vols = _volume_info('TESLA_DASH')
     mountpoint = vols.get('mountpoint') or ''
-    if okm != 0 or not mountpoint or not os.path.isdir(mountpoint):
+    if not (mountpoint and os.path.isdir(mountpoint)):
+        # 备选：按卷名或卷设备节点挂载（两者此时仍要核对属于目标盘）
+        vdev = vols.get('device') or ''
+        for alt in (([ 'diskutil', 'mount', vdev] if vdev else []),
+                    ['diskutil', 'mount', '/Volumes/TESLA_DASH']):
+            if not alt:
+                continue
+            rc2, o2 = run(alt, timeout=60)
+            vols = _volume_info('TESLA_DASH')
+            mountpoint = vols.get('mountpoint') or ''
+            if rc2 == 0 and mountpoint and os.path.isdir(mountpoint):
+                okm, mout = rc2, o2
+                break
+    if not mountpoint or not os.path.isdir(mountpoint):
         return _fail("格式化成功但挂载失败，未创建 TeslaCam 目录",
                      mode='dashcam', device=dev, output=(out or mout)[-1500:])
     # 确认卷确实挂在目标盘上（防止同名卷在别的盘上被误用）
@@ -157,13 +172,20 @@ def _whole_disk_key(dev):
 
 
 def _volume_on_disk(vols, dev):
-    """卷是否挂在目标整盘上：ParentWholeDisk / DeviceNode（disk12s1）都要对得上。"""
+    """卷是否挂在目标整盘上：ParentWholeDisk 与 DeviceNode 都必须指向目标盘，
+    两者互相矛盾（如父盘 disk7、设备 disk9s1）或任一缺失都算「不是目标盘」。"""
     want = _whole_disk_key(dev)
     if not want:
         return False
     pd = _whole_disk_key(vols.get('parent_device') or '')
     dn = _whole_disk_key(vols.get('device') or '')
-    return bool((pd == want) or (dn == want))
+    if not pd and not dn:
+        return False
+    if pd and pd != want:
+        return False
+    if dn and dn != want:
+        return False
+    return (pd == want) or (dn == want)
 
 
 def root(dev, ips, port, yes):
