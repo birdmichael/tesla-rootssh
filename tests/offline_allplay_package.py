@@ -1,0 +1,171 @@
+"""Exercise a supplied full archive and its test-only updater in a disposable container."""
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+
+if not Path("/.dockerenv").exists() or {p.name for p in Path("/sys/class/net").iterdir()} != {"lo"}:
+    sys.exit("Use run_offline_checks.sh with a disposable networkless container")
+if any(shutil.which(c) for c in ("ssh", "scp", "sftp")) or not __debug__:
+    sys.exit("SSH must be absent and assertions enabled")
+if not any(" /home " in line and "noexec" in line for line in Path("/proc/mounts").read_text().splitlines()):
+    sys.exit("Expected disposable noexec home")
+
+import allplay as ap
+import restore
+import test_000_transport_guard  # noqa: F401
+
+HOME = Path("/home/allplay-tesla")
+LIVE = HOME / "live"
+CACHE = Path("/tmp/allplay-tesla")
+BUSY = Path("/tmp/mock-busy")
+JOURNAL = HOME / ".transaction"
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def publish(data, sha, build):
+    name = ap.PREFIX + sha + ".tar.gz"
+    tag = f"atom-{build}-{sha[:10]}"
+    url = f"https://github.com/{ap.REPO}/releases/download/{tag}/{name}"
+    checksum = (digest(data) + "  " + name + "\n").encode()
+    assets = [dict(name=name, state="uploaded", size=len(data), digest="sha256:" + digest(data),
+                   browser_download_url=url, id=1),
+              dict(name=name + ".sha256", state="uploaded", size=len(checksum),
+                   browser_download_url=url + ".sha256")]
+    meta = dict(tag_name=tag, target_commitish=sha, assets=assets, draft=False, prerelease=False)
+    replies = {ap.LATEST: json.dumps(meta).encode(), url: data, url + ".sha256": checksum}
+    ap.fetch = lambda url, limit: replies[url]
+
+
+def shell(cmd, data=b"", timeout=90, host_file=None):
+    if host_file and not data:
+        host_file.write_text("local ssh-ed25519 c2FtcGxl")
+    cmd = (cmd.replace("/proc/cpuinfo", "/case/cpu").replace("/run/service/qtcar/qtcar.pid", "/case/pid")
+           .replace("/proc/$pid/maps", "/case/maps"))
+    p = subprocess.run(["/bin/sh", "-c", cmd], input=data, capture_output=True, timeout=min(timeout, 90))
+    if host_file is None:
+        return p.returncode, p.stdout.decode(), p.stderr.decode()
+    return p.returncode, p.stdout, p.stderr
+
+
+def deploy(operation):
+    preview = ap.run("check")
+    assert preview.get("operation") == operation, preview["msg"]
+    return ap.run(operation, preview["token"])["msg"]
+
+
+def interrupt(operation, fault):
+    flag = Path("/tmp/mock-" + fault)
+    flag.touch()
+    try:
+        deploy(operation)
+    except ValueError as error:
+        assert not flag.exists(), error
+    else:
+        raise AssertionError("missing fault " + fault)
+
+
+def main():
+    assert not HOME.exists() and not CACHE.exists()
+    archive, = Path.cwd().glob("*.tar.gz")
+    data = archive.read_bytes()
+    assert Path(str(archive) + ".sha256").read_text().split() == [digest(data), archive.name]
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        files = {m.name.split("/", 1)[1]: tar.extractfile(m).read() for m in tar if m.isfile()}
+    sha = files["VERSION"].decode().strip()
+    build = int(files["BUILD"])
+    assert archive.name == ap.PREFIX + sha + ".tar.gz"
+    publish(data, sha, build)
+    ids = ap.verify(ap.latest(), data)
+    print(ap.__file__, sha, build, digest(data), ap.run("verify")["msg"])
+    Path("pid").write_text("42")
+    Path("cpu").write_text("model name: Intel Atom")
+    maps = []
+    for key, name in ap.LIBS.items():
+        path = Path.cwd() / (name + ".so.1")
+        path.write_bytes(bytes.fromhex("7f454c4602010000040000001400000003000000474e5500" + ids[key]))
+        maps.append("0-1 r-xp 00 00:00 1 " + str(path))
+    Path("maps").write_text("\n".join(maps))
+    ap.model_manager._ssh_input = shell
+    restore.mcu_mod.ssh = shell
+    assert set(ap.run("diagnose")) == {"msg"}
+    raw = ap.run("check")
+    assert "token" not in raw and "车况源" in raw["msg"], raw
+    print("Original status refused authorization without motion evidence")
+
+    # Keep the published entry script. Replace only the updater and rebuild the manifest.
+    files["bin/allplay-updater"] = Path("mock-updater").read_bytes()
+    files["SHA256SUMS"] = "".join(digest(b) + "  " + name + "\n" for name, b in files.items()
+                                   if name != "SHA256SUMS").encode()
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz", compresslevel=1) as tar:
+        for name, content in files.items():
+            item = tarfile.TarInfo("allplay-tesla/" + name)
+            item.mode = 0o755 if name in ap.PROGRAMS else 0o644
+            item.size = len(content)
+            tar.addfile(item, io.BytesIO(content))
+    publish(out.getvalue(), sha, build)
+    interrupt("install", "prepared")
+    assert "当前未安装" in deploy("recover")
+    assert not LIVE.exists() and not CACHE.exists()
+    print("Empty first-install rollback passed")
+
+    for root in (LIVE, CACHE):
+        (root / "bin").mkdir(parents=True)
+        (root / "bin/allplay-rootd").write_text("legacy")
+        (root / "restart_media.sh").write_text("legacy")
+    (HOME / "autostart.sh").write_text("obsolete hook")
+    (CACHE / "phone-state").mkdir()
+    (CACHE / "phone-state/paired").write_text("keep")
+    interrupt("upgrade-repair", "poweroff")
+    assert JOURNAL.exists()
+    BUSY.touch()
+    assert "token" not in ap.run("check")
+    entry = "/home/allplay-tesla/.bootstrap/install.sh"
+    rc, status, _ = shell(f"sh {entry} status")
+    assert not rc and "IDLE=no" in status
+    generation = dict(line.split("=", 1) for line in status.splitlines())["GENERATION"]
+    assert re.fullmatch("[a-f0-9]{64}", generation)
+    rc, _, _ = shell(f'sh {entry} recover --expected-generation "{generation}"')
+    assert rc != 0 and JOURNAL.exists()
+    BUSY.unlink()
+    deploy("recover")
+    assert not JOURNAL.exists() and (HOME / "autostart.sh").read_text() == "obsolete hook"
+    assert (CACHE / "phone-state/paired").read_text() == "keep"
+    print("Interrupted migration refused busy recovery, restored legacy data after fresh idle evidence")
+    deploy("upgrade-repair")
+    assert (LIVE / "phone-state/paired").read_text() == "keep"
+    (HOME / ".bootstrap/install.sh").write_text("exit 1")
+    repair = restore._restore_allplay()
+    assert not repair["ok"] and "修复" in repair["msg"], repair
+    assert "CHAIN=no" in shell("sh /home/allplay-tesla/live/install.sh status")[1]
+    assert shell("sh /home/allplay-tesla/live/install.sh boot")[0] != 0
+    deploy("repair")
+    Path("/tmp/mock-updater").unlink()
+    assert restore._restore_allplay()["ok"] and Path("/tmp/mock-updater").exists()
+    print("Broken bootstrap rejected, explicit repair and service restart passed")
+    interrupt("repair", "gate75")
+    BUSY.touch()
+    time.sleep(6)
+    assert JOURNAL.exists()
+    BUSY.unlink()
+    for _ in range(30):
+        if not JOURNAL.exists():
+            break
+        time.sleep(1)
+    assert not JOURNAL.exists() and (LIVE / "phone-state/paired").read_text() == "keep"
+    assert "STATE=ready" in shell("sh /home/allplay-tesla/live/install.sh status")[1]
+    print("Delayed recovery waited for idle and restored ready state")
+
+
+if __name__ == "__main__":
+    main()

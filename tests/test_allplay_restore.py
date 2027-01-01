@@ -36,11 +36,17 @@ class RestoreShellTests(unittest.TestCase):
         base = self.home / folder
         (base / "bin").mkdir(parents=True)
         (base / "bin/allplay-updater").write_text("stub")
-        (base / "install.sh").write_text(f"""
-echo {folder}-$1 >> calls
+        (base / "install.sh").write_text("""
+folder=$(basename "$(dirname "$0")")
+echo "$folder-$1" >> calls
 if [ "$1" = status ]; then
   [ ! -e bad-status ] || exit 2
-  printf 'PROTOCOL=2\\nCHAIN=yes\\nBUSY=no\\nRUNNING=yes\\nUPDATER=yes\\n'
+  chain=no
+  if cmp -s home/.bootstrap/install.sh home/live/install.sh &&
+     cmp -s home/.bootstrap/bin/allplay-updater home/live/bin/allplay-updater &&
+     grep -Fxq 'exec /bin/sh ./home/.bootstrap/install.sh boot' home/autostart.sh &&
+     [ -s home/.epoch ]; then chain=yes; fi
+  printf 'PROTOCOL=2\\nCHAIN=%s\\nBUSY=no\\nRUNNING=yes\\nUPDATER=yes\\n' "$chain"
   if [ -e home/.transaction ] || [ -e home/.bootstrap/prepared ]; then
     echo STATE=pending
   else
@@ -90,10 +96,26 @@ setsid() { "$@"; }
             (path / "exe").symlink_to("./runtime/bin/" + exe)
         self.assertEqual(self.run_shell(), ("AP_LEGACY_OK", []))
 
-    def test_corrupt_bootstrap_uses_verified_live(self):
+    def test_chain_matches_live_and_hook_before_start(self):
+        (self.home / ".epoch").write_text("current")
+        self.assertEqual(self.run_shell(), ("AP_DAMAGED", [".bootstrap-status"]))
+        (self.root / "calls").unlink()
+        self.hook.write_text("exec /bin/sh ./home/.bootstrap/install.sh boot\n")
+        self.assertEqual(self.run_shell(), ("AP_OK", [".bootstrap-status", ".bootstrap-boot", "live-status"]))
+
+    def test_empty_rollback_is_not_service_success(self):
+        (self.home / ".transaction").write_text("journal")
+        (self.root / "rollback").touch()
+        self.hook.unlink()
+        (self.home / "live").rename(self.home / "not-installed")
+        receipt, calls = self.run_shell()
+        self.assertEqual(calls, [".bootstrap-status", ".bootstrap-boot"])
+        self.assertEqual(receipt, "AP_ROLLED_BACK_EMPTY")
+
+    def test_corrupt_bootstrap_requires_repair(self):
         (self.home / ".epoch").write_text("current")
         (self.home / ".bootstrap/install.sh").write_text("exit 1")
-        self.assertEqual(self.run_shell(), ("AP_OK", ["live-status", "live-boot", "live-status"]))
+        self.assertEqual(self.run_shell(), ("AP_DAMAGED", []))
 
     def test_failed_status_or_boot_does_not_bypass_gate(self):
         (self.home / ".bootstrap/prepared").write_text("pending")

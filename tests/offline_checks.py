@@ -21,7 +21,7 @@ def guard(event, args):
 
 sys.addaudithook(guard)
 suite = unittest.defaultTestLoader.loadTestsFromNames([
-    "test_car_diag_fixes", "test_fsd_cn_phase12", "test_restore_custom", "test_allplay_restore",
+    "test_car_diag_fixes", "test_fsd_cn_phase12", "test_restore_custom", "test_allplay_restore", "test_allplay",
 ])
 result = unittest.TextTestRunner().run(suite)
 print("Blocked calls:", len(blocked), blocked[:4])

@@ -153,16 +153,16 @@ field() { printf '%s\n' "$status" | grep -Fxq "$1"; }
 [ ! -L "$ap" ] || fail_ap AP_DAMAGED
 recovered=no
 if modern; then
-    # A broken bootstrap can fall back to live. Never retry a rejected boot
-    # through a different entry (parking, transaction and lock gates still apply).
+    # A damaged bootstrap requires explicit repair with a verified full package.
     entry=$ap/.bootstrap/install.sh
-    if ! entry_ok "$ap/.bootstrap"; then
-        entry_ok "$ap/live" || fail_ap AP_DAMAGED
-        entry=$ap/live/install.sh
-    fi
+    entry_ok "$ap/.bootstrap" || fail_ap AP_DAMAGED
     status=$(/bin/sh "$entry" status) || fail_ap AP_STATUS_ERROR
     field PROTOCOL=2 && field BUSY=no || fail_ap AP_NOT_READY
-    if pending; then field STATE=pending || fail_ap AP_DAMAGED; fi
+    if pending; then
+        field STATE=pending || fail_ap AP_DAMAGED
+    else
+        field CHAIN=yes || fail_ap AP_DAMAGED
+    fi
     /bin/sh "$entry" boot || fail_ap AP_BOOT_FAILED
     if modern; then
         pending && fail_ap AP_PENDING
@@ -175,6 +175,10 @@ if modern; then
         exit 0
     fi
     # Recovery may have restored the previous legacy hook and removed the epoch.
+    if [ ! -d "$run" ] && [ ! -d "$ap/live" ] && ! has_marker && [ ! -e "$ap/autostart.sh" ]; then
+        echo AP_ROLLED_BACK_EMPTY
+        exit 0
+    fi
     recovered=yes
 fi
 has_marker && fail_ap AP_DAMAGED

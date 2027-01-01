@@ -174,6 +174,7 @@ final class Backend: ObservableObject {
     var apTitle: String {
         switch apOperation {
         case "repair": return "修复同版本"
+        case "upgrade-repair": return "修复并升级"
         case "recover": return "恢复中断安装"
         default: return "安装 / 更新"
         }
@@ -1409,7 +1410,7 @@ extension Backend {
         let operation = action == "install" ? apOperation : action
         var args = action == "install" ? [operation, apToken] : [action]
         apOperation = "install"
-        if ["mfi", "check", "install", "repair"].contains(operation), let path = folder ?? apMfiDir {
+        if ["mfi", "check", "install", "repair", "upgrade-repair"].contains(operation), let path = folder ?? apMfiDir {
             args += ["--mfi-dir", path]
         }
         apToken = ""
@@ -1428,7 +1429,7 @@ extension Backend {
         case "mfi": apMfiDir = folder
         case "check":
             guard let operation = result["operation"] as? String,
-                  ["install", "repair", "recover"].contains(operation) else { return }
+                  ["install", "repair", "upgrade-repair", "recover"].contains(operation) else { return }
             apOperation = operation
             apToken = result["token"] as? String ?? ""
         case "install": apMfiDir = nil
@@ -1466,7 +1467,7 @@ struct AllPlayView: View {
                 } label: { Label("MFi 身份文件（可选）", systemImage: "key.fill") }
                 GroupBox {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text("无需登录 GitHub。可先下载并校验。检查安装条件时若无可信车况时间戳或无法确认空闲，仅显示诊断结果。")
+                        Text("只读诊断仅需①页 SSH 连通，无需 GitHub 或安装包。检查安装条件需协议 2 正式包、可信车况和空闲证据。")
                             .foregroundStyle(.secondary)
                         HStack(spacing: 10) {
                             Button("刷新最新版本") {
@@ -1474,6 +1475,9 @@ struct AllPlayView: View {
                             }
                             Button("下载并校验") {
                                 Task { await backend.allPlay("verify", message: "正在下载并校验最新完整包…") }
+                            }
+                            Button("只读诊断") {
+                                Task { await backend.allPlay("diagnose", message: "正在读取车机安装标记…") }
                             }
                             Button("检查安装条件") {
                                 Task { await backend.allPlay("check", message: "正在校验安装包并检查车机…") }

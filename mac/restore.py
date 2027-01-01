@@ -280,10 +280,15 @@ def _restore_allplay():
     receipt = (out or "").strip().splitlines()[-1:]
     ok = rc == 0 and receipt in (["AP_OK"], ["AP_LEGACY_OK"])
     detail = _tail(out, err)
-    if ok:
+    if rc == 0 and receipt == ["AP_ROLLED_BACK_EMPTY"]:
+        ok = True
+        msg = "AllPlay 首次安装已回滚，当前未安装。"
+    elif "AP_DAMAGED" in (out or ""):
+        msg = "AllPlay 启动链损坏，请在⑦页检查并确认修复。"
+    elif ok:
         msg = ("旧版 AllPlay 已启动，已确认运行进程与服务套接字" if receipt == ["AP_LEGACY_OK"]
                else "AllPlay 已启动，运行和更新服务均正常")
-    elif any(code in (out or "") for code in ("AP_DAMAGED", "AP_NOT_READY", "AP_BOOT_FAILED", "AP_PENDING", "AP_STATUS_ERROR")):
+    elif any(code in (out or "") for code in ("AP_NOT_READY", "AP_BOOT_FAILED", "AP_PENDING", "AP_STATUS_ERROR")):
         msg = "AllPlay 启动或状态核验未完成，请在⑦页检查车况、启动链和恢复状态。" + detail
     elif "AP_LEGACY_UNVERIFIED" in (out or ""):
         msg = "旧版 AllPlay 进程存在，无法确认服务健康，请在⑦页检查安装。"

@@ -186,6 +186,8 @@ class PackageTests(unittest.TestCase):
             self.assertIn("allplay.py", (ROOT / name).read_text())
         for name in ("mac/app/RootSSH/main.swift", "win/PageAllPlay.cs"):
             view = (ROOT / name).read_text()
+            self.assertIn("只读诊断", view)
+            self.assertIn("修复并升级", view)
             self.assertIn("下载并校验", view)
             self.assertIn('"verify"', view)
             self.assertIn("MFi 身份文件", view)
@@ -235,9 +237,9 @@ class InstallTests(unittest.TestCase):
         elif data:
             self.uploads += 1
             self.assertGreaterEqual(timeout, 360)
-        for path, name in [("/proc/cpuinfo", "cpu"), ("/run/service/qtcar/qtcar.pid", "pid"),
+        for path, name in [("/run/$marker", "run/$marker"), ("/proc/cpuinfo", "cpu"), ("/run/service/qtcar/qtcar.pid", "pid"),
                            ("/proc/$pid/maps", "maps"), ("/proc/sys/kernel/random/boot_id", "boot"),
-                           ("/home/allplay-tesla", "home"), ("/tmp/.rootssh-", "tmp/.rootssh-")]:
+                           ("/home/allplay-tesla", "home"), ("/tmp/allplay-tesla", "tmp/allplay-tesla"), ("/tmp/.rootssh-", "tmp/.rootssh-")]:
             cmd = cmd.replace(path, str(self.root / name))
         cmd = 'export TEST_ROOT="$PWD"; uname() { echo x86_64; };\n' + self.fault + cmd
         p = subprocess.run(["/bin/sh", "-c", cmd], input=data, capture_output=True,
@@ -249,7 +251,12 @@ class InstallTests(unittest.TestCase):
     def make_pair(self):
         # Disposable local test certificate; no Apple identity or real credentials.
         from datetime import datetime, timedelta, timezone
-        from cryptography import x509
+        try:
+            from cryptography import x509
+        except ModuleNotFoundError as exc:
+            if exc.name != "cryptography":
+                raise
+            self.skipTest("MFi tests require cryptography")
         from cryptography.hazmat.primitives import hashes, serialization as ser
         from cryptography.hazmat.primitives.asymmetric import ec
         from cryptography.hazmat.primitives.serialization import pkcs7
@@ -332,7 +339,7 @@ class InstallTests(unittest.TestCase):
             (live / "identity" / name).write_bytes(b"old")
         check = ap.run("check", mfi_dir=folder)
         self.assertIn("替换", check["msg"])
-        ap.run("install", check["token"], mfi_dir=folder)
+        ap.run("upgrade-repair", check["token"], mfi_dir=folder)
         backup = self.home / "previous"
         for name in ("identity.pk8", "certificate.p7b"):
             self.assertTrue((live / "identity" / name).read_bytes() == (folder / name).read_bytes())
@@ -345,7 +352,7 @@ class InstallTests(unittest.TestCase):
         self.fault = "dd() { return 1; }\n"
         token = ap.run("check", mfi_dir=folder)["token"]
         with self.assertRaisesRegex(ValueError, "MFi 文件传输失败"):
-            ap.run("install", token, mfi_dir=folder)
+            ap.run("upgrade-repair", token, mfi_dir=folder)
         self.assertEqual((live / "identity/keep").read_text(), "data")
         self.assertFalse((self.home / "previous").exists())
 
@@ -373,9 +380,37 @@ class InstallTests(unittest.TestCase):
             (live / folder / "keep").write_text("data")
         return live
 
+    def test_read_only_diagnosis_without_release_or_identity(self):
+        live = self.existing()
+        (live / ".rootssh-version").write_text(SHA)
+        (self.home / ".transaction").write_text("pending")
+        with mock.patch.object(ap, "read_mfi", side_effect=AssertionError):
+            result = ap.run("diagnose", mfi_dir="ignored")
+        self.assertEqual(set(result), {"msg"})
+        self.assertIn("未完成事务", result["msg"])
+        self.assertIn(SHA[:10], result["msg"])
+        ap.latest.assert_not_called()
+        ap.fetch.assert_not_called()
+        self.assertEqual(ap.model_manager._ssh_input.call_args.args[1], b"")
+        self.assertFalse((self.root / "cache.tar.gz").exists())
+
+    def test_broken_hook_requires_explicit_repair_upgrade(self):
+        live = self.existing()
+        (self.home / "autostart.sh").write_text("broken")
+        (live / "VERSION").write_text("a" * 40)
+        (live / "BUILD").write_text("10")
+        preview = ap.run("check")
+        self.assertEqual(preview["operation"], "upgrade-repair")
+        self.assertIn("修复并升级", preview["msg"])
+        with self.assertRaisesRegex(ValueError, "已变化"):
+            ap.run("install", preview["token"])
+        self.assertEqual(self.uploads, 0)
+        ap.run("upgrade-repair", preview["token"])
+        self.assertEqual((live / "VERSION").read_text().strip(), SHA)
+
     def test_persistent_backup(self):
         live = self.existing()
-        result = ap.run("install", ap.run("check")["token"])
+        result = ap.run("upgrade-repair", ap.run("check")["token"])
         backup = self.home / "previous"
         self.assertIn("previous", result["msg"])
         self.assertEqual((backup / "bin/allplay-rootd").read_text(), "old")
@@ -389,7 +424,7 @@ class InstallTests(unittest.TestCase):
         for error in ("车机正在升级", "版本已变化", "启动失败，已回滚", "回滚失败"):
             (self.root / "error").write_text(error)
             with self.assertRaisesRegex(ValueError, error):
-                ap.run("install", ap.run("check")["token"])
+                ap.run("upgrade-repair", ap.run("check")["token"])
             self.assertEqual((live / "bin/allplay-rootd").read_text(), "old")
 
     def test_auto_update_between_preview_and_install(self):
@@ -410,7 +445,7 @@ class InstallTests(unittest.TestCase):
         settings = self.home / ".updates/settings"
         settings.parent.mkdir()
         settings.write_text('{"Mode":2}')
-        ap.run("install", ap.run("check")["token"])
+        ap.run("upgrade-repair", ap.run("check")["token"])
         self.assertEqual(settings.read_text(), '{"Mode":2}')
 
     def test_newer_or_conflicting_build_blocks_downgrade(self):
@@ -461,6 +496,7 @@ class InstallTests(unittest.TestCase):
         live = self.existing()
         (live / "VERSION").write_text(SHA)
         (live / "BUILD").write_text("11")
+        (live / "install.sh").write_text("broken")
         (self.root / "protocol").write_text("PROTOCOL=2\nCHAIN=no\nMOTION=fresh\nIDLE=yes\n")
         preview = ap.run("check")
         self.assertEqual(preview["operation"], "repair")
@@ -472,7 +508,12 @@ class InstallTests(unittest.TestCase):
         (self.root / "flags").write_text("STATE=pending\nRUNNING=no\nUPDATER=no\nBUSY=no\nPARKED=yes\n")
         preview = ap.run("check")
         self.assertEqual(preview["operation"], "recover")
-        self.assertIn("重新检查", ap.run("recover", preview["token"])["msg"])
+        (self.root / "protocol").write_text("PROTOCOL=2\nCHAIN=no\nMOTION=fresh\nIDLE=no\n")
+        with self.assertRaisesRegex(ValueError, "空闲"):
+            ap.run("recover", preview["token"])
+        self.assertEqual(self.uploads, 0)
+        (self.root / "protocol").unlink()
+        self.assertIn("当前未安装", ap.run("recover", ap.run("check")["token"])["msg"])
 
     def test_service_clears_previous_failure_without_second_apply(self):
         (self.root / "fail-once").touch()
@@ -484,13 +525,13 @@ class InstallTests(unittest.TestCase):
         self.existing()
         (self.root / "wrong").touch()
         with self.assertRaisesRegex(ValueError, "(?s)未确认.*切换至.*previous"):
-            ap.run("install", ap.run("check")["token"])
+            ap.run("upgrade-repair", ap.run("check")["token"])
 
     def test_migrate_temporary_install(self):
         self.existing().rename(self.root / "tmp/allplay-tesla")
         preview = ap.run("check")
         self.assertIn("迁移临时安装", preview["msg"])
-        ap.run("install", preview["token"])
+        ap.run("upgrade-repair", preview["token"])
         self.assertEqual((self.dest / "wired-pair/keep").read_text(), "data")
 
     def test_refuse_changed_boot(self):

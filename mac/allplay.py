@@ -320,8 +320,69 @@ def remote(cmd, data=b"", *, host_file, applying=False):
     return result
 
 
+# Deliberately independent of Release, cache and any executable on the vehicle
+# installation path. Report only bounded marker data, never private contents.
+DIAGNOSE = SHELL + r"""
+ap=/home/allplay-tesla
+[ ! -L "$ap" ] || fail '持久目录为链接，无法可靠诊断。'
+inspect() {
+    if [ -L "$2" ]; then echo "$1=link"; return; fi
+    if [ ! -d "$2" ]; then echo "$1=none"; return; fi
+    for file in VERSION .rootssh-version; do
+        if [ -f "$2/$file" ] && [ ! -L "$2/$file" ]; then
+            value=$(head -c 42 "$2/$file")
+            case "$value" in *[!a-f0-9]*) break;; esac
+            if [ "${#value}" = 40 ]; then echo "$1=$value"; return; fi
+        fi
+    done
+    echo "$1=unknown"
+}
+inspect LIVE "$ap/live"
+inspect CACHE /tmp/allplay-tesla
+for marker in .epoch .transaction .bootstrap/prepared autostart.sh .bootstrap/install.sh live/install.sh; do
+    if [ -s "$ap/$marker" ] && [ ! -L "$ap/$marker" ]; then
+        echo "$marker=yes"
+    else
+        echo "$marker=no"
+    fi
+done
+for marker in allplay-vehicle.motion allplay-idle; do
+    if [ -s "/run/$marker" ] && [ ! -L "/run/$marker" ]; then
+        echo "$marker=yes"
+    else
+        echo "$marker=no"
+    fi
+done
+"""
+
+
+def diagnose():
+    with tempfile.TemporaryDirectory() as temp:
+        info = remote(DIAGNOSE, host_file=Path(temp) / "known_hosts")
+    versions = {"none": "不存在", "unknown": "存在，版本未知", "link": "为链接，未读取"}
+    lines = ["只读诊断（仅检查目录和版本标记）"]
+    for key, title in (("LIVE", "持久目录"), ("CACHE", "运行缓存")):
+        value = info.get(key, "")
+        require(value in versions or re.fullmatch("[0-9a-f]{40}", value), "版本标记返回异常。")
+        lines.append(title + "  " + versions.get(value, value[:10]))
+    markers = (".epoch", ".transaction", ".bootstrap/prepared", "autostart.sh",
+               ".bootstrap/install.sh", "live/install.sh")
+    require(all(info.get(k) in ("yes", "no") for k in markers), "安装标记返回不完整。")
+    if any(info[k] == "yes" for k in markers[1:3]):
+        lines.append("发现未完成事务标记，请保留两个目录及备份。")
+    elif info[".epoch"] == "yes" and any(info[k] == "no" for k in markers[3:]):
+        lines.append("新版启动文件缺失，请在条件满足后修复。")
+    lines.append("自启脚本" + ("存在" if info["autostart.sh"] == "yes" else "未发现"))
+    for marker, label in (("allplay-vehicle.motion", "车况采样记录"), ("allplay-idle", "空闲心跳记录")):
+        lines.append(label + ("存在，时效未核验" if info.get(marker) == "yes" else "未发现"))
+    lines.append("未核验车况、服务健康或安装资格。安装和恢复需协议 2 正式包及可信车况。")
+    return {"msg": "\n".join(lines)}
+
+
 def run(action, expected=None, mfi_dir=None):
-    pair = read_mfi(mfi_dir) if mfi_dir and action in ("mfi", "check", "install", "repair") else None
+    if action == "diagnose":
+        return diagnose()
+    pair = read_mfi(mfi_dir) if mfi_dir and action in ("mfi", "check", "install", "repair", "upgrade-repair") else None
     if action == "mfi":
         require(pair, "请选择 MFi 文件夹。")
         return {"msg": "证书和私钥匹配。仅在确认安装时传至车机。"}
@@ -373,7 +434,13 @@ def prepare_install(action, expected, artifact, data, ids, version, pair, host_f
         require(build < target or (build == target and old == sha),
                 "车机版本较新或同编号提交不同，已阻止覆盖，请刷新最新版本。")
     current = old == sha and build == target
-    operation = "recover" if pending else "repair" if current else "install"
+    operation = "install"
+    if pending:
+        operation = "recover"
+    elif current:
+        operation = "repair"
+    elif layout != "none" and status["CHAIN"] == "no":
+        operation = "upgrade-repair"
     if pending:
         pair = None  # Recovery never transmits or replaces the selected identity.
     selection = [hashlib.sha256(blob).hexdigest() for blob in pair] if pair else None
@@ -382,6 +449,8 @@ def prepare_install(action, expected, artifact, data, ids, version, pair, host_f
     if action == "check":
         label = {"none": "未安装", "unknown": "旧版未记录提交"}.get(old, old[:10])
         job = {"none": "首次安装", "tmp": "迁移临时安装", "live": "更新持久安装"}[layout]
+        if operation == "upgrade-repair":
+            job += "。将备份现有安装并替换旧版或损坏的自启脚本，确认后修复并升级"
         if current:
             job = "已是同版，如需重新安装请选择「修复同版本」"
         if pending:
@@ -397,7 +466,7 @@ def prepare_install(action, expected, artifact, data, ids, version, pair, host_f
 
     require(action == operation and expected == token, "操作、Release、身份或车机状态已变化，请重新检查并确认。")
     params = digest + "action=%s\nexpected_boot=%s\nexpected_old=%s\ngeneration=%s\n" % (
-        operation, boot, old, status["GENERATION"])
+        "repair" if operation == "upgrade-repair" else operation, boot, old, status["GENERATION"])
     key, cert = pair or (b"", b"")
     params += "key_size=%d\ncert_size=%d\n" % (len(key), len(cert))
     result = remote(probe + STAGE + params + INSTALL, key + cert + data, host_file=host_file, applying=True)
@@ -405,8 +474,12 @@ def prepare_install(action, expected, artifact, data, ids, version, pair, host_f
         validate_status(result)
         require(result["BUSY"] == "no", "车机正在更新，无法确认操作结果。")
         if pending:
-            require(result["STATE"] == "none" or
-                    (result["STATE"] == "legacy" and result["RUNNING"] == "yes") or
+            if result["STATE"] == "none":
+                require(result["LAYOUT"] == result["VERSION"] == "none" and result["BUILD"] == "0" and
+                        result["RUNNING"] == result["UPDATER"] == "no" and result.get("ACTION_OK") == "yes",
+                        "回滚后安装状态不一致。")
+                return {"msg": "首次安装已回滚，当前未安装。请重新检查安装条件。\n" + outcome(result)}
+            require((result["STATE"] == "legacy" and result["RUNNING"] == "yes") or
                     (result["STATE"] == "ready" and result["CHAIN"] == result["RUNNING"] == result["UPDATER"] == "yes"),
                     "恢复后未确认服务就绪。")
             return {"msg": "已执行恢复，请重新检查安装条件。\n" + describe(result) + "\n" + outcome(result)}
@@ -468,7 +541,7 @@ def validate_status(status):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("latest", "verify", "check", "install", "repair", "recover", "mfi"))
+    parser.add_argument("action", choices=("diagnose", "latest", "verify", "check", "install", "repair", "upgrade-repair", "recover", "mfi"))
     parser.add_argument("token", nargs="?")
     parser.add_argument("--mfi-dir")
     args = parser.parse_args()

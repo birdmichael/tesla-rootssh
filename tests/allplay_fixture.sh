@@ -21,18 +21,32 @@ if [ "$layout" != none ]; then
 fi
 generation=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 if [ -f generation ]; then generation=$(cat generation); fi
+chain=no
+state=none
+running=no
+if [ "$layout" != none ]; then
+    state=legacy
+    if [ -f "$src/install.sh" ]; then
+        state=degraded
+        if [ -f home/autostart.sh ] && cmp -s "$src/install.sh" home/.bootstrap/install.sh; then
+            chain=yes
+            state=ready
+            running=yes
+        fi
+    fi
+fi
 case $1 in
 status)
     printf 'DEST=/home/allplay-tesla/live\nVERSION=%s\nIDENTITY=%s\nLAYOUT=%s\nBUILD=%s\n' "$version" "$identity" "$layout" "$build"
     printf 'GENERATION=%s\n' "$generation"
     if [ -f protocol ]; then cat protocol; else
-        printf 'PROTOCOL=2\nCHAIN=yes\nMOTION=fresh\nIDLE=yes\n'
+        printf 'PROTOCOL=2\nCHAIN=%s\nMOTION=fresh\nIDLE=yes\n' "$chain"
     fi
     if [ -f fail-once ] && [ "$version" != none ]; then
         rm fail-once
         printf 'STATE=failed\nRUNNING=yes\nUPDATER=yes\nBUSY=no\nPARKED=yes\n'
     elif [ -f flags ]; then cat flags; else
-        printf 'STATE=ready\nRUNNING=yes\nUPDATER=yes\nBUSY=no\nPARKED=yes\n'
+        printf 'STATE=%s\nRUNNING=%s\nUPDATER=%s\nBUSY=no\nPARKED=yes\n' "$state" "$running" "$running"
     fi
     exit 0 ;;
 recover)
@@ -43,7 +57,7 @@ apply)
     [ "$2" = --expected-version ] && [ "$3" = "$version" ] || fail '版本已变化'
     [ "$4" = --expected-generation ] && [ "$5" = "$generation" ] || fail '代次已变化'
     shift 5
-    if [ "$version" = "$(cat "$PACKAGE_ROOT/VERSION")" ]; then
+    if [ "$layout" != none ] && { [ "$chain" = no ] || [ "$version" = "$(cat "$PACKAGE_ROOT/VERSION")" ]; }; then
         [ "$1" = --repair ] || exit 1
         shift
     fi ;;
@@ -65,5 +79,8 @@ if [ "$#" -gt 0 ]; then
     cp -Rp "$2" home/new/identity
 fi
 mv home/new "$live"
+mkdir -p home/.bootstrap
+cp "$live/install.sh" home/.bootstrap/install.sh
+echo fixture > home/autostart.sh
 echo "INSTALLED=$(cat "$live/VERSION")"
 if [ -f wrong ]; then echo 3 > "$live/BUILD"; fi
