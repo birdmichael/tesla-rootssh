@@ -92,7 +92,7 @@ public static class ServiceMgr
 
     private static Process Launch(string script, string logName)
     {
-        var logPath = Path.Combine(Backend.ScriptsDir, logName);
+        var logPath = Path.Combine(Backend.RunDir, logName);
         var psi = new ProcessStartInfo
         {
             FileName = Backend.PythonExe,
@@ -107,6 +107,7 @@ public static class ServiceMgr
         };
         psi.EnvironmentVariables["PYTHONUTF8"] = "1";
         psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+        psi.EnvironmentVariables["PYTHONDONTWRITEBYTECODE"] = "1";   // 别写 __pycache__ 进 scripts/
         try { File.WriteAllText(logPath, $"=== {DateTime.Now:yyyy-MM-dd HH:mm:ss} start {script} (python={Backend.PythonExe}) ===\r\n"); } catch { }
         var p = new Process { StartInfo = psi };
         p.OutputDataReceived += (s, e) => { if (e.Data != null) AppendLog(logPath, e.Data); };

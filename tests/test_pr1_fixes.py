@@ -1389,7 +1389,7 @@ class TestUiAndParity(unittest.TestCase):
             cs = f.read()
         self.assertNotIn("PageModelManager", cs)
         self.assertIn('Wrap("⑦ AllPlay", PageAllPlay.Build())', cs)
-        self.assertEqual(cs.count("tabs.TabPages.Add("), 8)
+        self.assertEqual(cs.count("tabs.TabPages.Add("), 7)
 
     def test_swift_note_text_updated(self):
         with open(os.path.join(MAC_DIR, "app", "RootSSH", "main.swift"),

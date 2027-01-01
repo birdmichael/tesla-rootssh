@@ -245,11 +245,12 @@ def diagnose(dev):
 
 def _write_diag_log(dev, exc):
     """把完整诊断落到日志，避免 GUI 截断后看不到关键字段。
-    写在与脚本同目录，root 与普通用户都可达，也方便 tail 查看。"""
+    写 app 私有目录（ssh_keys.run_dir()，不写进 App 包——那会破坏签名封条）。"""
     try:
+        import ssh_keys
         d = diagnose(dev)
         d['error'] = str(exc)
-        p = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+        p = os.path.join(ssh_keys.run_dir(),
                          'usb_diag_%s_%s.log'
                          % (str(dev).split('/')[-1], time.strftime('%Y%m%d_%H%M%S')))
         with open(p, 'w', encoding='utf-8') as f:

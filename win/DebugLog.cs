@@ -97,7 +97,7 @@ internal static class DebugLog
         btnRef.Click += async (s, e) => await RefreshAsync();
         btnOpen.Click += (s, e) =>
         {
-            try { System.Diagnostics.Process.Start("explorer.exe", "\"" + Backend.ScriptsDir + "\""); }
+            try { System.Diagnostics.Process.Start("explorer.exe", "\"" + Backend.RunDir + "\""); }
             catch (Exception ex) { MessageBox.Show("打开失败：" + ex.Message); }
         };
 
@@ -118,14 +118,14 @@ internal static class DebugLog
     {
         var sb = new StringBuilder();
         sb.AppendLine("========== 反向 SSH 服务日志 rev_ssh.log（车机是否反连 / 认证 / 隧道建立）==========");
-        sb.Append(Tail(Path.Combine(Backend.ScriptsDir, "rev_ssh.log"), 300));
+        sb.Append(Tail(Path.Combine(Backend.RunDir, "rev_ssh.log"), 300));
         sb.AppendLine();
         sb.AppendLine("========== HTTP 服务日志 agent_srv.log（车机是否来拉过 fixip.sh）==========");
-        sb.Append(Tail(Path.Combine(Backend.ScriptsDir, "agent_srv.log"), 300));
+        sb.Append(Tail(Path.Combine(Backend.RunDir, "agent_srv.log"), 300));
         sb.AppendLine();
         sb.AppendLine("========== 后端进程输出 rev.out / agent.out（崩溃 / traceback）==========");
-        sb.Append("--- rev.out ---\r\n"); sb.Append(Tail(Path.Combine(Backend.ScriptsDir, "rev.out"), 120));
-        sb.Append("--- agent.out ---\r\n"); sb.Append(Tail(Path.Combine(Backend.ScriptsDir, "agent.out"), 120));
+        sb.Append("--- rev.out ---\r\n"); sb.Append(Tail(Path.Combine(Backend.RunDir, "rev.out"), 120));
+        sb.Append("--- agent.out ---\r\n"); sb.Append(Tail(Path.Combine(Backend.RunDir, "agent.out"), 120));
         return sb.ToString();
     }
 

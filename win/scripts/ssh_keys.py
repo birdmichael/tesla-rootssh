@@ -43,6 +43,18 @@ def default_dir():
     return os.path.join(appdata_dir(), "ssh")
 
 
+def run_dir():
+    """运行期可写目录：日志 / job.txt / remote / fixip.sh / 写盘诊断都可能写这里。
+
+    不能写进 App 包内（Contents/Resources/scripts）：包里多出任何文件都会破坏
+    代码签名封条（codesign 报 "a sealed resource is missing or invalid"），
+    macOS 的 TCC 随即不再认「完全磁盘访问」授权，提权后写 /dev/rdiskN 仍 EPERM。
+    """
+    d = os.path.join(appdata_dir(), "run")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
 def key_paths(base=None):
     root = Path(base) if base is not None else Path(default_dir())
     return {

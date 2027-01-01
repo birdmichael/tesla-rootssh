@@ -5,8 +5,7 @@ import asyncssh
 
 import ssh_keys  # 本机生成的 host_rev_key / id_rev.pub（不在仓库里；issue #44）
 
-BASE = os.path.dirname(os.path.abspath(__file__))
-LOG = os.path.join(BASE, "rev_ssh.log")
+LOG = os.path.join(ssh_keys.run_dir(), "rev_ssh.log")  # 不写进 App 包（会破签名封条，见 ssh_keys.run_dir）
 KEYS = ssh_keys.ensure_keys()
 HOST_KEY = str(KEYS["host_rev"])
 AUTH_PUB_FILE = str(KEYS["rev"]) + ".pub"

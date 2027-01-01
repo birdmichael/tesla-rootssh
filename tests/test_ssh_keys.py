@@ -411,7 +411,7 @@ class FixipAndTriggerTests(unittest.TestCase):
                                 os.path.join(td, "fixip.template.sh"))
                 _copy_keys(os.path.join(td, "ssh"))
                 dst = make_fixip.render_fixip(td, ["192.168.50.2"], "aa:bb:cc:dd:ee:ff",
-                                              key_dir=os.path.join(td, "ssh"))
+                                              key_dir=os.path.join(td, "ssh"), out_dir=td)
                 with open(dst, encoding="utf-8") as f:
                     text = f.read()
                 self.assertNotIn("__TESLA_AUTH_PUBKEY__", text)

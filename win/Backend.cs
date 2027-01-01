@@ -15,6 +15,21 @@ public static class Backend
     public static string ScriptsDir => Path.Combine(BaseDir, "scripts");
     public static string RuntimeDir => Path.Combine(ScriptsDir, "runtime");
 
+    // 运行期可写目录：fixip.sh / *.log / *.out / job.txt / remote 都写这里，
+    // 不写 scripts/（与 mac 版 ssh_keys.run_dir() 同一约定：%APPDATA%\TeslaRootSSH\run）。
+    // 写进包内目录在 mac 上会破坏代码签名封条 → TCC 授权失效；win 也统一挪出来。
+    public static string RunDir
+    {
+        get
+        {
+            var d = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "TeslaRootSSH", "run");
+            Directory.CreateDirectory(d);
+            return d;
+        }
+    }
+
     // python 可执行（优先内嵌 runtime，其次系统）
     public static string PythonExe
     {
@@ -69,6 +84,7 @@ public static class Backend
         {
             psi.EnvironmentVariables["PYTHONUTF8"] = "1";
             psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            psi.EnvironmentVariables["PYTHONDONTWRITEBYTECODE"] = "1";   // 别写 __pycache__ 进 scripts/
             using var p = Process.Start(psi)!;
             var oTask = p.StandardOutput.ReadToEndAsync();
             var eTask = p.StandardError.ReadToEndAsync();

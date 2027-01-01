@@ -4,10 +4,15 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import ssh_keys
+
 ROOT = Path(__file__).resolve().parent
-LOG = ROOT / 'agent_srv.log'
-JOB = ROOT / 'job.txt'
-RESD = ROOT / 'remote'
+# 运行期可变文件一律写 app 私有目录，绝不写进 App 包（写进包会破坏代码签名封条，
+# 之后 TCC 不再认「完全磁盘访问」授权 → 提权写盘仍 EPERM）。见 ssh_keys.run_dir()
+RUNDIR = Path(ssh_keys.run_dir())
+LOG = RUNDIR / 'agent_srv.log'
+JOB = RUNDIR / 'job.txt'
+RESD = RUNDIR / 'remote'
 RESD.mkdir(parents=True, exist_ok=True)
 if not JOB.exists():
     JOB.write_text('', encoding='utf-8')
@@ -45,7 +50,7 @@ class H(BaseHTTPRequestHandler):
                 self._send(200, b)
                 log(f'  -> /a.sh {len(b)}B to {ip}')
             elif path.startswith('/fixip.sh'):
-                fp = ROOT / 'fixip.sh'
+                fp = RUNDIR / 'fixip.sh'
                 if not fp.exists():
                     msg = (f'fixip.sh 不存在：{fp}。先在界面点「一键制作 U 盘并启动 SSH」/「只启动 SSH 通道」'
                            f'（会用选定网卡 IP 生成 fixip.sh），或手动跑 make_fixip.py')

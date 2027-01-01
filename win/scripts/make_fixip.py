@@ -32,9 +32,10 @@ def _to_lf(text):
     return text.replace('\r\n', '\n').replace('\r', '\n')
 
 
-def render_fixip(here, ips, mac=None, key_dir=None):
+def render_fixip(here, ips, mac=None, key_dir=None, out_dir=None):
     """用本机 IP/MAC + 本机密钥渲染 fixip.template.sh → fixip.sh。
     密钥目录默认 app 私有目录（本机生成，issue #44）；key_dir 仅供测试/调用方指定。
+    输出目录默认 app 私有运行期目录（ssh_keys.run_dir()，不写进 App 包；out_dir 仅供测试指定）。
     旧版随包的 scripts/ssh 密钥是公开过的，绝不沿用（ssh_keys.legacy_key_note() 会提示轮换）。"""
     if not ips:
         raise ValueError('没找到局域网 IPv4，检查网络连接')
@@ -58,7 +59,7 @@ def render_fixip(here, ips, mac=None, key_dir=None):
     left = re.search(r'__[A-Z_]+__', out)
     if left:
         raise ValueError('fixip.sh 模板中仍有未替换占位符：%s' % left.group(0))
-    dst = os.path.join(here, 'fixip.sh')
+    dst = os.path.join(out_dir if out_dir is not None else ssh_keys.run_dir(), 'fixip.sh')
     # 车机是 Linux /bin/sh；必须直接写 LF 字节，不能用文本模式 open(..., 'w')，
     # 否则 Windows 会把每个 \n 翻译成 \r\n，车机脚本无法解析（对齐上游 v1.0.5）。
     data = _to_lf(out).encode('utf-8')
@@ -88,10 +89,6 @@ def main():
     print('    PC_IPS =', ' '.join(ips))
     print('    PC_MAC =', mac)
     print('    path   =', dst)
-    print('    keys   =', ssh_keys.default_dir())
-    note = ssh_keys.legacy_key_note()
-    if note:
-        sys.stderr.write('[!] %s\n' % note)
     print('    keys   =', ssh_keys.default_dir())
     note = ssh_keys.legacy_key_note()
     if note:
