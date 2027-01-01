@@ -618,6 +618,7 @@ done
         with mock.patch.object(eap_mod, "tunnel_up", return_value=True), \
                 mock.patch.object(eap_mod, "ssh_ok", side_effect=fake_ssh_ok), \
                 mock.patch.object(eap_mod, "_amd30012_prepare", return_value=(False, "OTHER")), \
+                mock.patch("trs_state.set_flag", return_value=True), \
                 mock.patch.object(eap_mod, "_install_autostart_hook", return_value=(True, "already")), \
                 mock.patch.object(car_patch, "status", return_value=guard):
             res = eap_mod.apply(do_autostart=True)

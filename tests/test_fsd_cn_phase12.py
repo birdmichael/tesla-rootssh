@@ -26,6 +26,17 @@ import car_config  # noqa: E402
 import qtcarserver  # noqa: E402
 
 
+def setUpModule():
+    layout = mock.patch.object(car_patch, "_load_layout", return_value={})
+    layout.start()
+    unittest.addModuleCleanup(layout.stop)
+    # car_patch.ssh_ok mocks do not intercept these direct mcu_mod calls.
+    for name in ("legacy_cleanup", "sync_copies", "record_copy_meta"):
+        patch = mock.patch.object(mcu_mod, name, return_value={"ok": True})
+        patch.start()
+        unittest.addModuleCleanup(patch.stop)
+
+
 def _sym_lay():
     return {
         "segs": [(0x1000, 0x0, 0x2000)],
@@ -488,6 +499,7 @@ class TestPhase1LocateAndConfig(unittest.TestCase):
     def test_car_config_dump_offline_does_not_mark_missing(self):
         catalog = [{"key": "K1", "kind": "Bool", "module": "M", "desc": "d", "default": "false"}]
         with mock.patch.object(car_config, "load_catalog", return_value=catalog), \
+                mock.patch.object(car_config, "read_live", return_value=(None, "offline")), \
                 mock.patch.object(car_config, "tunnel_up", return_value=False), \
                 mock.patch.object(car_config, "load_initial", return_value={}):
             d = car_config.dump()
