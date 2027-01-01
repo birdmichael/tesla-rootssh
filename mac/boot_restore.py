@@ -162,6 +162,10 @@ if modern; then
         field STATE=pending || fail_ap AP_DAMAGED
     else
         field CHAIN=yes || fail_ap AP_DAMAGED
+        if field STATE=ready && field RUNNING=yes && field UPDATER=yes; then
+            echo AP_OK
+            exit 0
+        fi
     fi
     /bin/sh "$entry" boot || fail_ap AP_BOOT_FAILED
     if modern; then

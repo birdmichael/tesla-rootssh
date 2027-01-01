@@ -181,7 +181,7 @@ def real_boot_after_interruption():
 def repair_damaged_install():
     pair = LIVE / "phone-state/keep"
     pair.write_text("retained")
-    for component in ("install.sh", "bin/allplay-rootd"):
+    for component in ("install.sh", "bin/allplay-updater", "bin/allplay-rootd"):
         (LIVE / component).unlink()
         if component == "bin/allplay-rootd":
             shutil.rmtree(CACHE)
@@ -190,6 +190,11 @@ def repair_damaged_install():
         assert "仍需修复" in msg and "备份目录 " in msg, msg
         backup = Path(msg.split("备份目录 ")[1].splitlines()[0])
         assert backup.is_dir() and not JOURNAL.exists()
+        if component == "bin/allplay-updater":
+            rc, out, err = shell("sh /home/allplay-tesla/.bootstrap/install.sh status")
+            assert rc == 0, err
+            assert {"STATE=degraded", "RUNNING=yes", "UPDATER=no"} <= set(out.splitlines()), out
+            assert not restore._restore_allplay()["ok"]
         assert pair.read_text() == "retained"
         assert "需修复" in ap.run("check")["msg"]
         deploy("repair")
@@ -295,6 +300,19 @@ def main():
     (CACHE / "phone-state/paired").write_text("keep")
     interrupt("upgrade-repair", "poweroff")
     assert JOURNAL.exists()
+    # Simulate an unreadable original hook. A failed restore must retain the
+    # only usable bootstrap until the original can be read on the next attempt.
+    work = Path(json.loads(JOURNAL.read_text())["Work"])
+    assert work.parent == HOME and work.name.startswith("backup-")
+    saved = (work / "autostart.sh").rename(work / "unavailable")
+    try:
+        deploy("recover")
+    except ValueError as exc:
+        assert str(work / "autostart.sh") in str(exc), exc
+        assert JOURNAL.is_file() and (HOME / ".bootstrap/install.sh").is_file()
+    else:
+        raise AssertionError("Missing hook backup was ignored")
+    saved.rename(work / "autostart.sh")
     BUSY.touch()
     assert "token" not in ap.run("check")
     entry = "/home/allplay-tesla/.bootstrap/install.sh"
@@ -307,10 +325,19 @@ def main():
     BUSY.unlink()
     deploy("recover")
     assert not JOURNAL.exists() and (HOME / "autostart.sh").read_text() == "obsolete hook"
+    assert not (HOME / ".bootstrap").exists()
     assert (CACHE / "phone-state/paired").read_text() == "keep"
     print("Interrupted migration refused busy recovery, restored legacy data after fresh idle evidence")
     deploy("upgrade-repair")
     assert (LIVE / "phone-state/paired").read_text() == "keep"
+    mock("missing").touch()
+    start = time.monotonic()
+    assert restore._restore_allplay()["ok"]
+    elapsed = time.monotonic() - start
+    assert elapsed < 15  # coldBoot waits up to 90s for a fresh sample.
+    assert "token" not in ap.run("check")
+    mock("missing").unlink()
+    print(f"Healthy instance confirmed in {elapsed:.2f}s without motion; no install token")
     (HOME / ".bootstrap/install.sh").write_text("exit 1")
     repair = restore._restore_allplay()
     assert not repair["ok"] and "修复" in repair["msg"], repair

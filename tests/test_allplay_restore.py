@@ -41,6 +41,7 @@ folder=$(basename "$(dirname "$0")")
 echo "$folder-$1" >> calls
 if [ "$1" = status ]; then
   [ ! -e bad-status ] || exit 2
+  if [ -f status-fields ]; then cat status-fields; exit 0; fi
   chain=no
   if cmp -s home/.bootstrap/install.sh home/live/install.sh &&
      cmp -s home/.bootstrap/bin/allplay-updater home/live/bin/allplay-updater &&
@@ -101,7 +102,34 @@ setsid() { "$@"; }
         self.assertEqual(self.run_shell(), ("AP_DAMAGED", [".bootstrap-status"]))
         (self.root / "calls").unlink()
         self.hook.write_text("exec /bin/sh ./home/.bootstrap/install.sh boot\n")
-        self.assertEqual(self.run_shell(), ("AP_OK", [".bootstrap-status", ".bootstrap-boot", "live-status"]))
+        # A boot attempt would fail without motion evidence. A healthy instance
+        # must return immediately from the verified status probe alone.
+        (self.root / "reject").touch()
+        self.assertEqual(self.run_shell(), ("AP_OK", [".bootstrap-status"]))
+
+    def test_only_confirmed_healthy_status_skips_boot(self):
+        (self.home / ".epoch").write_text("current")
+        (self.root / "reject").touch()
+        ready = "PROTOCOL=2\nCHAIN=yes\nBUSY=no\nRUNNING=yes\nUPDATER=yes\nSTATE=ready\nPARKED=no\nMOTION=missing\n"
+        for old, new, expected in [
+            ("BUSY=no", "BUSY=yes", "AP_NOT_READY"),
+            ("CHAIN=yes", "CHAIN=no", "AP_DAMAGED"),
+            ("RUNNING=yes", "RUNNING=no", "AP_BOOT_FAILED"),
+            ("UPDATER=yes", "UPDATER=no", "AP_BOOT_FAILED"),
+            ("STATE=ready", "STATE=degraded", "AP_BOOT_FAILED"),
+            ("STATE=ready", "", "AP_BOOT_FAILED"),
+            ("PROTOCOL=2", "PROTOCOL=1", "AP_NOT_READY"),
+        ]:
+            with self.subTest(field=old):
+                (self.root / "status-fields").write_text(ready.replace(old, new))
+                receipt, calls = self.run_shell()
+                self.assertEqual(receipt, expected)
+                self.assertEqual(".bootstrap-boot" in calls, expected == "AP_BOOT_FAILED")
+                (self.root / "calls").unlink()
+        (self.root / "status-fields").write_text(ready)
+        self.assertEqual(self.run_shell(), ("AP_OK", [".bootstrap-status"]))
+        (self.home / ".transaction").write_text("journal")
+        self.assertEqual(self.run_shell()[0], "AP_DAMAGED")
 
     def test_empty_rollback_is_not_service_success(self):
         (self.home / ".transaction").write_text("journal")
