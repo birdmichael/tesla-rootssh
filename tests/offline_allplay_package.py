@@ -150,6 +150,93 @@ def observe_recovery(partial):
     print("Independent observation passed:", "partial workers and second shift" if partial else "no listener")
 
 
+def real_boot_after_interruption():
+    # The previous installation exists only in /tmp and has no bootstrap.
+    # Stop again during restore and then use the actual desktop boot selector.
+    (CACHE / "bin").mkdir(parents=True)
+    (CACHE / "bin/allplay-rootd").write_text("old")
+    (CACHE / "restart_media.sh").write_text("old")
+    pair = CACHE / "phone-state/pair"
+    pair.parent.mkdir()
+    pair.write_text("legacy pairing")
+    interrupt("upgrade-repair", "poweroff")
+    interrupt("recover", "restored-crash")
+    assert JOURNAL.exists() and (HOME / ".bootstrap/install.sh").is_file()
+    shutil.rmtree(CACHE)
+    interrupt("recover", "tmp-rename")
+    assert JOURNAL.exists() and pair.read_text() == "legacy pairing"
+    # No production media processes in the mock. Keep the process health
+    # check intact, only omit its one-minute wait for nonexistent processes.
+    rc, out, err = shell("sleep() { :; }\n" + restore.boot_restore.ALLPLAY_RESUME)
+    assert rc != 0 and "AP_LEGACY_UNVERIFIED" in out, (rc, out, err)
+    assert "RECOVERED=yes" in out and "RESTORED_HEALTH=legacy" in out
+    assert not JOURNAL.exists() and not (HOME / ".bootstrap").exists()
+    assert not LIVE.exists() and pair.read_text() == "legacy pairing"
+    assert mock("running").exists()
+    print("Real boot selected pending bootstrap, tmp-only reentry preserved pairing; no fake service success")
+    shutil.rmtree(CACHE)
+    mock("running").unlink(missing_ok=True)
+
+
+def repair_damaged_install():
+    pair = LIVE / "phone-state/keep"
+    pair.write_text("retained")
+    for component in ("install.sh", "bin/allplay-rootd"):
+        (LIVE / component).unlink()
+        if component == "bin/allplay-rootd":
+            shutil.rmtree(CACHE)
+        interrupt("repair", "prepared")
+        msg = deploy("recover")
+        assert "仍需修复" in msg and "备份目录 " in msg, msg
+        backup = Path(msg.split("备份目录 ")[1].splitlines()[0])
+        assert backup.is_dir() and not JOURNAL.exists()
+        assert pair.read_text() == "retained"
+        assert "需修复" in ap.run("check")["msg"]
+        deploy("repair")
+        assert (LIVE / component).is_file() and pair.read_text() == "retained"
+        print("Damaged live interrupted repair preserved backup and explicit exit:", component)
+
+    settings = HOME / ".updates/settings"
+    settings.parent.mkdir(exist_ok=True)
+    mode = settings.parent / "mode"
+    mode.unlink(missing_ok=True)
+    broken = '{"Mode":2,"ModeGeneration":4}'
+    settings.write_text(broken)
+    interrupt("repair-reset", "prepared")
+    msg = deploy("recover")
+    assert "仍需修复" in msg and "备份目录 " in msg, msg
+    assert settings.read_text() == broken and not JOURNAL.exists()
+    msg = deploy("repair-reset")
+    config = Path(msg.split("原配置备份 ")[1].splitlines()[0])
+    assert (config / "settings").read_text() == broken
+    assert json.loads(settings.read_text())["Mode"] == 0 and "自动更新已关闭" in msg
+    assert pair.read_text() == "retained"
+    print("Missing mode generation required explicit reset, original settings backed up and updates off")
+
+
+def reject_late_busy():
+    interrupt("repair", "start-crash")
+    preview = ap.run("check")
+    assert preview.get("operation") == "recover"
+    mock("late-busy").touch()
+    try:
+        ap.run("recover", preview["token"])
+    except ValueError as error:
+        assert BUSY.exists() and JOURNAL.exists(), error
+    else:
+        raise AssertionError("Recovery accepted busy state after approval")
+    assert mock("running").exists()
+    BUSY.unlink()
+    for _ in range(25):
+        if not JOURNAL.exists():
+            break
+        time.sleep(1)
+    if JOURNAL.exists():
+        deploy("recover")
+    assert not JOURNAL.exists() and mock("updater").exists()
+    print("Late busy transition blocked recovery before stop")
+
+
 def main():
     assert not HOME.exists() and not CACHE.exists()
     archive, = Path.cwd().glob("*.tar.gz")
@@ -197,6 +284,7 @@ def main():
     assert "当前未安装" in deploy("recover")
     assert not LIVE.exists() and not CACHE.exists()
     print("Empty first-install rollback passed")
+    real_boot_after_interruption()
 
     for root in (LIVE, CACHE):
         (root / "bin").mkdir(parents=True)
@@ -247,6 +335,8 @@ def main():
     snapshot_recovery()
     observe_recovery(partial=False)
     observe_recovery(partial=True)
+    repair_damaged_install()
+    reject_late_busy()
 
 
 if __name__ == "__main__":

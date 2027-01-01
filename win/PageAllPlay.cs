@@ -86,7 +86,7 @@ internal static class PageAllPlay
             var args = action == "install" ? $"{verb} {token}" : action;
             operation = "install";
             install.Text = "安装 / 更新";
-            if ((verb is "mfi" or "check" or "install" or "repair" or "upgrade-repair") && (folder ?? mfiDir) is string path)
+            if ((verb is "mfi" or "check" or "install" or "repair" or "repair-reset" or "upgrade-repair") && (folder ?? mfiDir) is string path)
                 args += $" --mfi-dir \"{Path.Combine(path, ".")}\"";
             token = "";
             install.Enabled = false;
@@ -106,12 +106,12 @@ internal static class PageAllPlay
                 if (action == "check" && result.TryGetProperty("token", out var t) && t.GetString() is string value
                     && Regex.IsMatch(value, "^[a-f0-9]{64}$")
                     && result.TryGetProperty("operation", out var op) && op.GetString() is string name
-                    && (name is "install" or "repair" or "upgrade-repair" or "recover"))
+                    && (name is "install" or "repair" or "repair-reset" or "upgrade-repair" or "recover"))
                 {
                     token = value;
                     operation = name;
                     install.Text = name switch {
-                        "repair" => "修复同版本", "upgrade-repair" => "修复并升级", "recover" => "恢复中断安装", _ => "安装 / 更新"
+                        "repair-reset" => "修复并重置更新模式", "repair" => "修复同版本", "upgrade-repair" => "修复并升级", "recover" => "恢复中断安装", _ => "安装 / 更新"
                     };
                 }
             }

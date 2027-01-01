@@ -176,6 +176,7 @@ final class Backend: ObservableObject {
     var apTitle: String {
         switch apOperation {
         case "repair": return "修复同版本"
+        case "repair-reset": return "修复并重置更新模式"
         case "upgrade-repair": return "修复并升级"
         case "recover": return "恢复中断安装"
         default: return "安装 / 更新"
@@ -1416,7 +1417,7 @@ extension Backend {
         let operation = action == "install" ? apOperation : action
         var args = action == "install" ? [operation, apToken] : [action]
         apOperation = "install"
-        if ["mfi", "check", "install", "repair", "upgrade-repair"].contains(operation), let path = folder ?? apMfiDir {
+        if ["mfi", "check", "install", "repair", "repair-reset", "upgrade-repair"].contains(operation), let path = folder ?? apMfiDir {
             args += ["--mfi-dir", path]
         }
         apToken = ""
@@ -1438,7 +1439,7 @@ extension Backend {
         case "mfi": apMfiDir = folder
         case "check":
             guard let operation = result["operation"] as? String,
-                  ["install", "repair", "upgrade-repair", "recover"].contains(operation) else { return }
+                  ["install", "repair", "repair-reset", "upgrade-repair", "recover"].contains(operation) else { return }
             apOperation = operation
             apToken = result["token"] as? String ?? ""
         case "install": apMfiDir = nil

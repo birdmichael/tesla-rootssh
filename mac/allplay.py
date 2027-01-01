@@ -266,7 +266,10 @@ if [ "$action" = recover ]; then
     set -- recover --expected-generation "$generation"
 else
     set -- apply --expected-version "$expected_old" --expected-generation "$generation"
-    if [ "$action" = repair ]; then set -- "$@" --repair; fi
+    case "$action" in
+        repair) set -- "$@" --repair ;;
+        repair-reset) set -- "$@" --repair --reset-mode ;;
+    esac
 fi
 if [ "$key_size" -gt 0 ]; then
     mkdir -m 700 "$work/identity" || fail '无法暂存 MFi 文件。'
@@ -301,6 +304,8 @@ def outcome(result):
         lines.append("安装器已完成操作")
     if result.get("BACKUP"):
         lines.append("备份目录 " + result["BACKUP"])
+    if result.get("CONFIG_BACKUP"):
+        lines.append("原配置备份 " + result["CONFIG_BACKUP"])
     return "\n".join(lines)
 
 
@@ -382,7 +387,7 @@ def diagnose():
 def run(action, expected=None, mfi_dir=None):
     if action == "diagnose":
         return diagnose()
-    pair = read_mfi(mfi_dir) if mfi_dir and action in ("mfi", "check", "install", "repair", "upgrade-repair") else None
+    pair = read_mfi(mfi_dir) if mfi_dir and action in ("mfi", "check", "install", "repair", "repair-reset", "upgrade-repair") else None
     if action == "mfi":
         require(pair, "请选择 MFi 文件夹。")
         return {"msg": "证书和私钥匹配。仅在确认安装时传至车机。"}
@@ -437,9 +442,11 @@ def prepare_install(action, expected, artifact, data, ids, version, pair, host_f
     operation = "install"
     if pending:
         operation = "recover"
+    elif status.get("CONFIG") == "invalid":
+        operation = "repair-reset"
     elif current:
         operation = "repair"
-    elif layout != "none" and status["CHAIN"] == "no":
+    elif layout != "none" and (status["CHAIN"] == "no" or state == "degraded"):
         operation = "upgrade-repair"
     if pending:
         pair = None  # Recovery never transmits or replaces the selected identity.
@@ -453,6 +460,8 @@ def prepare_install(action, expected, artifact, data, ids, version, pair, host_f
             job += "。将备份现有安装并替换旧版或损坏的自启脚本，确认后修复并升级"
         if current:
             job = "已是同版，如需重新安装请选择「修复同版本」"
+        if operation == "repair-reset":
+            job = "更新配置损坏或代次不一致。确认后备份原配置，安装所示版本并重置更新模式，自动更新将关闭"
         if pending:
             job = "上次切换中断，仅恢复原安装。完成后重新检查，不传输新身份"
         message = "%s\n三项 Build ID 匹配。检测版本 %s（#%d），目标 %s。\n%s\n%s。" % (
@@ -477,6 +486,10 @@ def prepare_install(action, expected, artifact, data, ids, version, pair, host_f
             require(result.get("ACTION_OK") == result.get("RECOVERED") == "yes" and
                     result.get("RESTORED_HEALTH") == result["STATE"],
                     "恢复回执缺失或与后验状态不一致。")
+            if result["STATE"] == "degraded":
+                require(result.get("BACKUP"), "恢复后仍需修复，未收到备份位置。")
+                return {"msg": "中断事务已结束，服务仍需修复。请保留备份，重新检查安装条件并确认修复。\n"
+                        + describe(result) + "\n" + outcome(result)}
             if result["STATE"] == "none":
                 require(result["LAYOUT"] == result["VERSION"] == "none" and result["BUILD"] == "0" and
                         result["RUNNING"] == result["UPDATER"] == "no",
@@ -486,6 +499,10 @@ def prepare_install(action, expected, artifact, data, ids, version, pair, host_f
                     (result["STATE"] == "ready" and result["CHAIN"] == result["RUNNING"] == result["UPDATER"] == "yes"),
                     "恢复后未确认服务就绪。")
             return {"msg": "已执行恢复，请重新检查安装条件。\n" + describe(result) + "\n" + outcome(result)}
+        if operation == "repair-reset":
+            require(result.get("CONFIG") == "ok" and result.get("MODE") == "0" and result.get("BACKUP")
+                    and result.get("CONFIG_BACKUP") == result["BACKUP"] + "/config",
+                    "未确认原配置备份或自动更新关闭状态。")
         require(result.get("INSTALLED") == result["VERSION"] == sha and
                 result["BUILD"] == str(target) and result["LAYOUT"] == "live" and
                 result["STATE"] == "ready" and result["CHAIN"] == result["UPDATER"] == result["RUNNING"] == "yes" and
@@ -494,6 +511,8 @@ def prepare_install(action, expected, artifact, data, ids, version, pair, host_f
     except ValueError as exc:
         raise ValueError(f"{exc}\n{outcome(result)}\n{describe(result)}\n请重新检查，勿直接重试。") from None
     message = "已安装并启动 %s，健康检查通过。\n%s\n%s" % (artifact["tag"], describe(result), outcome(result))
+    if operation == "repair-reset":
+        message += "\n已重置更新模式，自动更新已关闭。"
     if pair:
         message += "\n已写入所选 MFi 身份文件。"
     elif not identity:
@@ -543,13 +562,16 @@ def validate_status(status):
                                                            "CHAIN", "IDLE", "PARKED")) and
             status.get("MOTION") in ("fresh", "missing", "invalid", "stale"),
             "车机检查返回不完整。")
-    if status["STATE"] == "ready" and status["CHAIN"] == "no":
+    if "CONFIG" in status or "MODE" in status:
+        require(status.get("CONFIG") in ("ok", "invalid") and status.get("MODE") in ("0", "1", "2", "unknown"),
+                "更新配置状态不完整。")
+    if status["STATE"] == "ready" and (status["CHAIN"] == "no" or status.get("CONFIG") == "invalid"):
         status["STATE"] = "degraded"
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("diagnose", "latest", "verify", "check", "install", "repair", "upgrade-repair", "recover", "mfi"))
+    parser.add_argument("action", choices=("diagnose", "latest", "verify", "check", "install", "repair", "repair-reset", "upgrade-repair", "recover", "mfi"))
     parser.add_argument("token", nargs="?")
     parser.add_argument("--mfi-dir")
     args = parser.parse_args()

@@ -42,6 +42,14 @@ status)
     if [ -f protocol ]; then cat protocol; else
         printf 'PROTOCOL=2\nCHAIN=%s\nMOTION=fresh\nIDLE=yes\n' "$chain"
     fi
+    if [ -f invalid-mode ]; then
+        echo CONFIG=invalid
+        echo MODE=unknown
+        state=degraded
+    else
+        echo CONFIG=ok
+        echo MODE=0
+    fi
     if [ -f observer ]; then
         cat observer
     elif [ -f flags ] && grep -Fxq STATE=pending flags; then
@@ -60,6 +68,7 @@ recover)
     [ "$#" = 3 ] && [ "$2" = --expected-generation ] && [ "$3" = "$generation" ] || exit 1
     rm flags
     echo RECOVERED=yes
+    if [ -f invalid-mode ]; then state=degraded; echo BACKUP=/home/allplay-tesla/previous; fi
     if [ -f restored-health ]; then state=$(cat restored-health); fi
     echo "RESTORED_HEALTH=$state"
     exit 0 ;;
@@ -67,7 +76,12 @@ apply)
     [ "$2" = --expected-version ] && [ "$3" = "$version" ] || fail '版本已变化'
     [ "$4" = --expected-generation ] && [ "$5" = "$generation" ] || fail '代次已变化'
     shift 5
-    if [ "$layout" != none ] && { [ "$chain" = no ] || [ "$version" = "$(cat "$PACKAGE_ROOT/VERSION")" ]; }; then
+    if [ -f invalid-mode ]; then
+        [ "$1" = --repair ] && [ "$2" = --reset-mode ] || exit 1
+        shift 2
+        rm invalid-mode
+        if [ ! -f missing-receipt ]; then echo CONFIG_BACKUP=/home/allplay-tesla/previous/config; fi
+    elif [ "$layout" != none ] && { [ "$chain" = no ] || [ "$version" = "$(cat "$PACKAGE_ROOT/VERSION")" ]; }; then
         [ "$1" = --repair ] || exit 1
         shift
     fi ;;

@@ -283,6 +283,12 @@ def _restore_allplay():
     if rc == 0 and receipt == ["AP_ROLLED_BACK_EMPTY"]:
         ok = True
         msg = "AllPlay 首次安装已回滚，当前未安装。"
+    elif "RESTORED_HEALTH=degraded" in (out or "").splitlines():
+        ok = False
+        backup = next((line[7:] for line in out.splitlines() if line.startswith("BACKUP=")), "")
+        msg = "AllPlay 中断事务已结束，仍需在⑦页确认修复。"
+        if backup:
+            msg += "请保留备份 " + backup
     elif "AP_DAMAGED" in (out or ""):
         msg = "AllPlay 启动链损坏，请在⑦页检查并确认修复。"
     elif ok:
@@ -549,7 +555,9 @@ def restore():
         if r.get("qtcar_restarted"):
             model_restarted = True
     if custom.get("allplay"):
-        run_step("自定义 AllPlay", _restore_allplay)
+        result = run_step("自定义 AllPlay", _restore_allplay)
+        if not result["ok"]:
+            warnings.append(result["msg"])
     # 模型注册（register.sh）会重启 QtCar：重启后标志文件/开关与全屏展开状态可能被清掉，补跑一次刷新
     if model_restarted and post_needed:
         run_step("刷新摄像头标志/开关（模型注册重启 QtCar 后）",

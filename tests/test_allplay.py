@@ -535,6 +535,38 @@ class InstallTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "恢复回执"):
             ap.run("recover", ap.run("check")["token"])
 
+    def test_invalid_mode_requires_explicit_reset_and_confirmed_backup(self):
+        self.existing()
+        (self.root / "invalid-mode").touch()
+        preview = ap.run("check")
+        self.assertEqual(preview["operation"], "repair-reset")
+        self.assertIn("自动更新将关闭", preview["msg"])
+        with self.assertRaisesRegex(ValueError, "已变化"):
+            ap.run("repair", preview["token"])
+        self.assertEqual(self.uploads, 0)
+        msg = ap.run("repair-reset", preview["token"])["msg"]
+        self.assertIn("previous/config", msg)
+        self.assertIn("自动更新已关闭", msg)
+
+    def test_reset_missing_backup_is_not_success(self):
+        self.existing()
+        (self.root / "invalid-mode").touch()
+        (self.root / "missing-receipt").touch()
+        with self.assertRaisesRegex(ValueError, "未确认原配置备份"):
+            ap.run("repair-reset", ap.run("check")["token"])
+
+    def test_degraded_recovery_returns_backup_then_requires_new_confirmation(self):
+        self.existing()
+        (self.root / "flags").write_text("STATE=pending\nRUNNING=no\nUPDATER=no\nBUSY=no\nPARKED=yes\n")
+        (self.root / "invalid-mode").touch()
+        preview = ap.run("check")
+        self.assertEqual(preview["operation"], "recover")
+        result = ap.run("recover", preview["token"])
+        self.assertNotIn("token", result)
+        self.assertIn("仍需修复", result["msg"])
+        self.assertIn("previous", result["msg"])
+        self.assertEqual(ap.run("check")["operation"], "repair-reset")
+
     def test_recover_separately(self):
         (self.root / "flags").write_text("STATE=pending\nRUNNING=no\nUPDATER=no\nBUSY=no\nPARKED=yes\n")
         preview = ap.run("check")

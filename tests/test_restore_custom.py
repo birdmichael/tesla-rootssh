@@ -185,6 +185,14 @@ class TestRestoreTailscaleAllPlay(unittest.TestCase):
                 self.assertIn(field, cmd)
             self.assertLess(cmd.index(".bootstrap/install.sh"), cmd.index("pgrep"))
 
+    def test_allplay_degraded_recovery_retains_backup(self):
+        output = "RECOVERED=yes\nRESTORED_HEALTH=degraded\nBACKUP=/home/allplay-tesla/backup-123\nAP_DAMAGED\n"
+        with mock.patch.object(restore.mcu_mod, "ssh", return_value=(1, output, "")):
+            result = restore._restore_allplay()
+        self.assertFalse(result["ok"])
+        self.assertIn("确认修复", result["msg"])
+        self.assertIn("backup-123", result["msg"])
+
     def test_allplay_started(self):
         with mock.patch.object(restore.mcu_mod, "ssh", return_value=(0, "AP_OK\n", "")):
             r = restore._restore_allplay()
