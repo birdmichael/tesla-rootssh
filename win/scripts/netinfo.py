@@ -31,7 +31,11 @@ def get_interfaces():
 
 
 def _private(ip):
-    """RFC1918 私有地址：10/8, 172.16-31/12, 192.168/16。"""
+    """RFC1918 私有地址：10/8, 172.16-31/12, 192.168/16；以及 Tailscale 的 100.64.0.0/10（CGNAT）。
+
+    100.64/10 不是 RFC1918，但它是 Tailscale 的地址段：车机装了 Tailscale 时，即使不跟电脑
+    同一局域网（或换了网络），车机也能经 Tailscale 直连电脑。所以把它算进「可用 PC 地址」，
+    让 fixip.sh 的 revwatch 候选地址里带上它，换网也能连上。"""
     p = ip.split('.')
     try:
         a, b = int(p[0]), int(p[1])
@@ -42,6 +46,8 @@ def _private(ip):
     if a == 172 and 16 <= b <= 31:
         return True
     if a == 192 and b == 168:
+        return True
+    if a == 100 and 64 <= b <= 127:
         return True
     return False
 

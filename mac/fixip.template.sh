@@ -80,6 +80,23 @@ is_priv() {
 route_dev() {
   ip route get "$1" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}'
 }
+# Tailscale 地址（100.64.0.0/10）：车机 tailscaled 是 userspace-networking（没有 tailscale0
+# 内核网卡），内核直接路由会走 WAN 口出不去。有它的 SOCKS5 代理（127.0.0.1:1055）就用
+# socat 走代理出站；没有就跳过这个候选（别指望内核直连）。
+ts_proxy_opt() {
+  # 返回 0 且输出 ProxyCommand 选项：走 tailscale SOCKS5 代理；
+  # 返回 2：100.x 但没代理（跳过该候选）；返回 0 且无输出：普通 WAN，直连。
+  case "$1" in
+    100.*)
+      if command -v socat >/dev/null 2>&1 && \
+         [ -S /tmp/tailscale-kit/run/tailscaled.sock -o -S /home/tailscale-kit/run/tailscaled.sock ]; then
+        echo "-o ProxyCommand=socat - SOCKS5:127.0.0.1:1055:%h:%p"
+        return 0
+      fi
+      return 2 ;;
+  esac
+  return 0
+}
 while true; do
   mkdir -p /var/run/sshd
   chmod 755 /var/run/sshd 2>/dev/null
@@ -100,20 +117,26 @@ while true; do
     case "$SEEN" in *" $H "*) continue ;; esac
     SEEN="$SEEN$H "
     DEV=""
+    PROXY=""
     if is_priv "$H"; then
       DEV=$(route_dev "$H")
       # 私网 IP 走蜂窝口(eth0.2 等)或无路由时注定不可达，跳过避免 24x7 骚扰 4G 基带并刷写 /home 日志
       case "$DEV" in
         ""|eth0.2|eth0.2:*|rmnet*|wwan*|ppp*) continue ;;
       esac
+    else
+      PROXY=$(ts_proxy_opt "$H"; echo "|$?")
+      rc="${PROXY##*|}"
+      PROXY="${PROXY%|*}"
+      [ "$rc" = 2 ] && continue
     fi
     TRIED=1
-    echo "$(date) try $H (dev=${DEV:-wan})" >> "$LOG"
+    echo "$(date) try $H (dev=${DEV:-wan}${PROXY:+ proxy=socks5})" >> "$LOG"
     "$SSH" -N -T -i "$KEY" -p 2222 \
       -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
       -o PreferredAuthentications=publickey -o PubkeyAuthentication=yes \
       -o ConnectTimeout=4 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
-      -o ExitOnForwardFailure=yes \
+      -o ExitOnForwardFailure=yes ${PROXY:+"$PROXY"} \
       -R 127.0.0.1:2200:127.0.0.1:2222 "rev@$H" >> "$LOG" 2>&1
     sleep 1
   done

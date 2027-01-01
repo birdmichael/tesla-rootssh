@@ -698,5 +698,75 @@ class KeyNotInRepoTests(unittest.TestCase):
             self.assertNotIn('os.path.join(BASE, "ssh")', src, name)
 
 
+class TailscaleConnectivityTests(unittest.TestCase):
+    """Tailscale 直连/隧道：车机 tailscaled 是 userspace-networking（无 tailscale0 网卡），
+    车机 ssh 到 100.x 内核路由出不去 → 必须走它的 SOCKS5 代理（127.0.0.1:1055）；
+    电脑的 pc_ips() 也要把 Tailscale 地址段（100.64/10）算进候选，fixip.sh 才带得上。"""
+
+    def test_netinfo_treats_tailscale_cgnat_as_private(self):
+        import netinfo
+        self.assertTrue(netinfo._private("100.64.0.1"))
+        self.assertTrue(netinfo._private("100.113.222.78"))
+        self.assertTrue(netinfo._private("100.127.255.254"))
+        self.assertFalse(netinfo._private("100.63.255.255"))
+        self.assertFalse(netinfo._private("100.128.0.1"))
+        self.assertFalse(netinfo._private("8.8.8.8"))
+
+    def test_pc_ips_includes_tailscale_addresses(self):
+        import netinfo
+        fake = [("en1", "192.168.1.50", "aa:bb:cc:dd:ee:ff"),
+                ("utun14", "100.113.222.78", None),
+                ("lo0", "127.0.0.1", None)]
+        with mock.patch.object(netinfo, "get_interfaces", return_value=fake), \
+                mock.patch.object(netinfo, "primary_ip", return_value="192.168.1.50"):
+            ips = netinfo.pc_ips()
+        self.assertIn("100.113.222.78", ips)
+        self.assertIn("192.168.1.50", ips)
+
+    def test_revwatch_template_uses_tailscale_socks5_proxy(self):
+        with open(os.path.join(MAC, "fixip.template.sh"), encoding="utf-8") as f:
+            tpl = f.read()
+        self.assertIn("ts_proxy_opt()", tpl)
+        self.assertIn("SOCKS5:127.0.0.1:1055", tpl)
+        self.assertIn("tailscale-kit/run/tailscaled.sock", tpl)
+        self.assertIn('${PROXY:+"$PROXY"}', tpl)
+        with open(os.path.join(WIN_SCRIPTS, "fixip.template.sh"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), tpl)
+
+    def test_ts_proxy_opt_runs_correctly(self):
+        import re as _re, subprocess as _sp
+        with open(os.path.join(MAC, "fixip.template.sh"), encoding="utf-8") as f:
+            tpl = f.read()
+        m = _re.search(r"ts_proxy_opt\(\) \{.*?\n\}", tpl, _re.S)
+        self.assertIsNotNone(m)
+        with tempfile.TemporaryDirectory() as td:
+            import socket as _socket
+            sockdir = os.path.join(td, "ts"); os.makedirs(sockdir)
+            sock = os.path.join(sockdir, "tailscaled.sock")
+            _srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+            _srv.bind(sock)
+            self.addCleanup(_srv.close)
+            body = m.group(0).replace("/tmp/tailscale-kit/run/tailscaled.sock", sock) \
+                               .replace("/home/tailscale-kit/run/tailscaled.sock", sock)
+            probe = os.path.join(td, "p.sh")
+            script = (
+                "#!/bin/sh\n"
+                "command() { return 0; }\n"
+                + body + "\n"
+                + "for H in 100.113.222.78 1.2.3.4 192.168.1.9; do\n"
+                + "  out=$(ts_proxy_opt \"$H\"); rc=$?\n"
+                + "  echo \"$H rc=$rc out=$out\"\n"
+                + "done\n"
+            )
+            with open(probe, "w", encoding="utf-8") as fh:
+                fh.write(script)
+            r = _sp.run(["/bin/sh", probe], capture_output=True, text=True)
+            lines = r.stdout.splitlines()
+        self.assertTrue(any("100.113.222.78 rc=0 out=-o ProxyCommand=socat - SOCKS5:127.0.0.1:1055:%h:%p" in l for l in lines), lines)
+        self.assertTrue(any(l.startswith("1.2.3.4 rc=0 out=") and "ProxyCommand" not in l for l in lines), lines)
+        self.assertTrue(any(l.startswith("192.168.1.9 rc=0 out=") and "ProxyCommand" not in l for l in lines), lines)
+
+
 if __name__ == "__main__":
     unittest.main()
+
