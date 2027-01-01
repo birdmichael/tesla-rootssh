@@ -11,8 +11,10 @@ KEYS = ssh_keys.ensure_keys()
 HOST_KEY = str(KEYS["host_rev"])
 AUTH_PUB_FILE = str(KEYS["rev"]) + ".pub"
 ALLOWED_PORTS = {2200, 2201}
+# 比对 wire key 的 public_data（纯 base64 材料）而不是 export_public_key() 文本：
+# 文本里带注释，注释不同就永不相等（#46 密钥不符连不上 2200 的成因）。
 with open(AUTH_PUB_FILE, "r", encoding="ascii") as _f:
-    AUTHORIZED_PUB = asyncssh.import_public_key(_f.read()).export_public_key()
+    AUTHORIZED_PUB = asyncssh.import_public_key(_f.read()).public_data
 
 logging.basicConfig(
     filename=LOG,
@@ -39,7 +41,7 @@ class RevSSHServer(asyncssh.SSHServer):
 
     def validate_public_key(self, username, key):
         try:
-            key_ok = key.export_public_key() == AUTHORIZED_PUB
+            key_ok = key.public_data == AUTHORIZED_PUB
             fp = key.get_fingerprint() if hasattr(key, "get_fingerprint") else "?"
         except Exception:
             key_ok = False

@@ -126,6 +126,7 @@ def verify(artifact, data):
     # Follow upstream tests/test_ci_package.py. Never extract an unchecked archive.
     expected = {"allplay-tesla/" + f for f in FILES}
     dirs = {str(p) for f in expected for p in PurePosixPath(f).parents if str(p) != "."}
+    optional = {"allplay-tesla/bin/allplay-updater"}
     total = 0
     ids = {}
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
@@ -134,11 +135,12 @@ def verify(artifact, data):
                 dirs.remove(item.name)
                 continue
             total += item.size
-            require(item.isfile() and item.name in expected and item.size > 0 and
+            require(item.isfile() and (item.name in expected or item.name in optional) and item.size > 0 and
                     total <= LIMIT * 2 and not item.mode & 0o7022, "安装包文件或权限异常。")
-            expected.remove(item.name)
+            expected.discard(item.name)
+            optional.discard(item.name)
             path = item.name.split("/", 1)[1]
-            require(path not in PROGRAMS or item.mode & 0o111 == 0o111, "安装包缺少执行权限。")
+            require((path not in PROGRAMS and path != "bin/allplay-updater") or item.mode & 0o111 == 0o111, "安装包缺少执行权限。")
             if path == PROFILE + "qtcar.buildids":
                 for line in tar.extractfile(item).read().decode().splitlines():
                     match = re.fullmatch(r"ALLPLAY_QTCAR_(\w+)_BUILD_ID=([0-9a-f]{40})", line)

@@ -817,7 +817,8 @@ class TestRestartAndPostRestart(unittest.TestCase):
         self.assertIn("FEATURE_CamViewerServiceEnabled true", c)
         self.assertIn("GUI_CamViewerServiceEnabled true", c)
         self.assertIn("%s true" % mcu_mod.CAM_DV, c)
-        self.assertIn("/usr/local/bin/lv %s" % mcu_mod.CAM_DV, c)
+        self.assertIn("/usr/local/bin/ldvs", c)
+        self.assertNotIn("/usr/local/bin/lv ", c)
         self.assertIn("-lt 5", c)
         self.assertIn("-lt 10", c)
         self.assertIn("CAM=$c", c)
@@ -1388,7 +1389,7 @@ class TestUiAndParity(unittest.TestCase):
             cs = f.read()
         self.assertNotIn("PageModelManager", cs)
         self.assertIn('Wrap("⑦ AllPlay", PageAllPlay.Build())', cs)
-        self.assertEqual(cs.count("tabs.TabPages.Add("), 7)
+        self.assertEqual(cs.count("tabs.TabPages.Add("), 8)
 
     def test_swift_note_text_updated(self):
         with open(os.path.join(MAC_DIR, "app", "RootSSH", "main.swift"),

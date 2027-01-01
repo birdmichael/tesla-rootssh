@@ -133,10 +133,10 @@ class Amd30012LiveTests(unittest.TestCase):
     def _fake_live_ssh(self, cmds):
         def fake(cmd, timeout=90):
             cmds.append(cmd)
-            if "is-factory-gated" in cmd and "grep -c" in cmd:
+            if "grep -c 'is-factory-gated'" in cmd or ("is-factory-gated" in cmd and "grep -c" in cmd):
                 return True, "0\n1\n", ""
-            if "orig=$([ -f %s ]" % mcu_mod.HL_ORIG in cmd:
-                return True, "orig=yes left=0\n", ""
+            if "orig=$([ -f %s ]" % mcu_mod.HL_ORIG in cmd or "orig=$(" in cmd:
+                return True, "orig=yes awk=0 left=0\n", ""
             if "mount --bind" in cmd or "mount_copy" in cmd or "remount" in cmd:
                 return True, "mounted\n", ""
             if "echo \"cam=$ok\"" in cmd or "echo cam=$ok" in cmd:

@@ -1306,27 +1306,26 @@ class TestUpstreamV1111Pr40Selective(unittest.TestCase):
         remote.assert_not_called()
 
     def test_camera_apply_noelon_conflict_follows_target_list(self):
-        # 本地 noelon 的桩清单仍含 hermes-livestream → 它开着时 A 区按清单判冲突、拦下；
-        # 若清单不含该服务则放行（不是按 noelon 状态一刀切）。
-        self.assertIn(mcu_mod.HERMES_SVC, car_patch.NOELON_SVCS)
+        # v1.1.12 起 noelon 的桩清单不含 hermes-livestream（留给实时画面）→ noelon 开着也放行；
+        # 只有目标清单仍含该服务（旧清单/被改回）时 A 区才判冲突、拦下（按清单判，不是按状态一刀切）。
+        self.assertNotIn(mcu_mod.HERMES_SVC, car_patch.NOELON_SVCS)
         guard = {"ok": True, "groups": {"summon": {"state": "on", "mounted": True},
                                         "noelon": {"state": "on"}}}
         with mock.patch.object(mcu_mod, "tunnel_up", return_value=True), \
                 mock.patch.object(car_patch, "status", return_value=guard), \
+                mock.patch.object(mcu_mod, "ssh_ok", return_value=(True, "ok", "")) as remote2:
+            mcu_mod.apply()
+        self.assertTrue(remote2.called)
+        # 目标清单含 hermes-livestream 时（旧清单）：冲突拦下、不碰车机
+        with mock.patch.object(mcu_mod, "tunnel_up", return_value=True), \
+                mock.patch.object(car_patch, "status", return_value=guard), \
+                mock.patch.object(car_patch, "NOELON_SVCS",
+                                  list(car_patch.NOELON_SVCS) + [mcu_mod.HERMES_SVC]), \
                 mock.patch.object(mcu_mod, "ssh_ok") as remote:
             res = mcu_mod.apply()
         self.assertFalse(res["ok"])
         self.assertIn("冲突", res["msg"])
         remote.assert_not_called()
-        # 目标清单不含 hermes-livestream 时：noelon 开着也放行
-        with mock.patch.object(mcu_mod, "tunnel_up", return_value=True), \
-                mock.patch.object(car_patch, "status", return_value=guard), \
-                mock.patch.object(car_patch, "NOELON_SVCS",
-                                  [s for s in car_patch.NOELON_SVCS
-                                   if s != mcu_mod.HERMES_SVC]), \
-                mock.patch.object(mcu_mod, "ssh_ok", return_value=(True, "ok", "")) as remote2:
-            mcu_mod.apply()
-        self.assertTrue(remote2.called)
 
     def test_drivemodes_requires_summon_mounted(self):
         calls = []

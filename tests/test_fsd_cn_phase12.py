@@ -631,16 +631,19 @@ class TestPhase2DataAndProfiles(unittest.TestCase):
             return {(p["var"], int(p["off"])): p
                     for p in car_patch._eff_patches(gid, "fsd-cn")}
 
-        # 智能召唤：SSE 两处 1000.0f + Utils quit 调用点
+        # 智能召唤：SSE 两处 10000.0f + Utils quit 调用点（v1.1.11 起 1000m→10000m，旧字节记 legacy_new）
         sm = emap("summon")
         self.assertEqual(
             (sm[("CG", 44353809)]["old"], sm[("CG", 44353809)]["new"]),
             ("0f57c06685c90f859b0100006683fa10f30f1143180f867afbffff",
-             "c7431800007a446683fa10909090909090909090900f867afbffff"))
+             "c7431800401c466683fa10909090909090909090900f867afbffff"))
+        self.assertEqual(
+            (sm[("CG", 44353809)].get("legacy_new") or [None])[0],
+            "c7431800007a446683fa10909090909090909090900f867afbffff")
         self.assertEqual(
             (sm[("CG", 44353840)]["old"], sm[("CG", 44353840)]["new"]),
             ("0f57c06685c90f856c0100006683fa16f30f11431c0f8662fbffff",
-             "c7431c00007a446683fa16909090909090909090900f8662fbffff"))
+             "c7431c00401c466683fa16909090909090909090900f8662fbffff"))
         self.assertEqual((sm[("CU", 4675737)]["old"], sm[("CU", 4675737)]["new"]),
                          ("e842eee3ff", "b801000000"))
         for k in (("CG", 44353809), ("CG", 44353840), ("CU", 4675737)):

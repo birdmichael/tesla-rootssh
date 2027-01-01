@@ -1074,29 +1074,41 @@ def apply_live(do_restart=True, defer_restart=False):
     deferred = bool(defer_restart and not do_restart)
     steps = []
 
-    # 1) 备份原 run（只在第一次）；若原路径正被其它补丁（如 noelon 桩）挂载，先卸干净再备份原版
+    # 0) 先卸掉 run 上的旧挂载：v1.1.10 及更早的 noelon 会把 sleep 桩 bind-mount 到
+    #    /etc/sv/hermes-livestream/run，v1.1.11 起 NOELON_SVCS 不再含它 → revert_noelon
+    #    卸不掉那层旧桩（叠层 left=2）。叠着旧桩时第 1 步会把桩当「原版 run」备份，
+    #    桩里没有 RunSandbox → 校验永远失败。所以这里逐层卸干净再备份。
     if _is_mounted(HERMES_RUN):
-        _okc, _oc, _ = ssh_ok("test -f %s && echo ok" % HL_ORIG, timeout=20)
-        if not (_okc and "ok" in (_oc or "")):
-            uok, udet = _umount_all(HERMES_RUN)
-            steps.append({"step": "卸载 hermes-livestream 旧挂载层（防备份污染）", "ok": uok, "detail": udet})
-            if not uok:
-                return steps, False
-    cmd = ("if [ ! -f %s ]; then cp -f %s %s; fi; "
-           "awk %s %s > %s 2>/dev/null && chmod 755 %s; "
+        uok, udet = _umount_all(HERMES_RUN)
+        steps.append({"step": "清理 hermes-livestream run 旧挂载（旧 noelon 桩/叠层）",
+                      "ok": uok, "detail": udet})
+        if not uok:
+            return steps, False
+
+    # 1) 备份原 run（此时可见的是原版 /etc/sv/hermes-livestream/run），生成去掉 factory 门控的副本
+    #    awk 退出码纳入判定：awk 写失败时不再靠 orig=yes 蒙混过关（之前会留下不存在的副本，
+    #    下一步 grep 拿不到数字报「门控残留 -1 行」）。
+    cmd = ("cp -f %s %s && "
+           "awk %s %s > %s 2>/dev/null; r=$?; chmod 755 %s; "
            "n=$(awk '$2==\"%s\"' /proc/mounts | wc -l); "
-           "echo \"orig=$([ -f %s ] && echo yes || echo no) left=$n\""
-           % (HL_ORIG, HERMES_RUN, HL_ORIG, _AWK_STRIP_FACTORY, HL_ORIG,
+           "echo \"orig=$([ -f %s ] && echo yes || echo no) awk=$r left=$n\""
+           % (HERMES_RUN, HL_ORIG, _AWK_STRIP_FACTORY, HL_ORIG,
               HL_PATCHED, HL_PATCHED, HERMES_RUN, HL_ORIG))
     ok, o, e = ssh_ok(cmd, timeout=60)
-    steps.append({"step": "生成 hermes-livestream run 补丁副本", "ok": ok and "orig=yes" in (o or ""),
-                  "detail": (o or e).strip()[-200:]})
-    if not (ok and "orig=yes" in (o or "")):
+    detail = (o or e).strip()[-200:]
+    good = ok and "orig=yes" in detail and "awk=0" in detail
+    steps.append({"step": "生成 hermes-livestream run 补丁副本", "ok": good, "detail": detail})
+    if not good:
         return steps, False
 
     # 2) 确认副本确实没有门控了（去掉后不应再有 is-factory-gated 行）
-    ok, o, e = ssh_ok("LC_ALL=C grep -c 'is-factory-gated' %s 2>/dev/null; "
-                      "grep -c 'RunSandbox' %s 2>/dev/null" % (HL_PATCHED, HL_PATCHED), timeout=30)
+    ok, o, e = ssh_ok("if [ -f %s ]; then LC_ALL=C grep -c 'is-factory-gated' %s 2>/dev/null; "
+                      "grep -c 'RunSandbox' %s 2>/dev/null; else echo MISSING; fi"
+                      % (HL_PATCHED, HL_PATCHED, HL_PATCHED), timeout=30)
+    if "MISSING" in (o or ""):
+        steps.append({"step": "核对 hermes-livestream 副本", "ok": False,
+                      "detail": "副本 %s 不存在（上一步 awk 未写出）" % HL_PATCHED})
+        return steps, False
     nums = [x for x in (o or "").split() if x.isdigit()]
     gate_left = int(nums[0]) if len(nums) > 0 else -1
     has_run = int(nums[1]) if len(nums) > 1 else 0
@@ -1110,7 +1122,7 @@ def apply_live(do_restart=True, defer_restart=False):
     # 3) bind-mount（含 remount,bind,exec；已挂同源就不叠层，挂着别源先卸再换）
     ok, o, e = ssh_ok(mount_copy_cmd(HERMES_RUN, HL_PATCHED), timeout=60)
     steps.append({"step": "bind-mount hermes-livestream run", "ok": ok and "mounted" in (o or ""),
-                  "detail": (o or e).strip()})
+                  "detail": (o or e).strip()[-200:]})
     if not (ok and "mounted" in (o or "")):
         return steps, False
     _sync_persist_copy(HL_PATCHED, HL_PERSIST, "755")

@@ -157,14 +157,16 @@ GROUPS = [
             {"sub": '屏蔽更新弹窗与状态栏图标（3 处）', "var": 'CG', "off": 44677392, "old": '41554154', "sym": '_ZN21SoftwareUpdateManager11gearChangedEv', "new": 'c3909090', "per_build": {'fsd-cn': {'off': 41744304, 'old': '41554154', 'sym': '_ZN21SoftwareUpdateManager11gearChangedEv', 'new': 'c3909090'}}},
         ],
     },
+    # v1.1.11 起 summon 限值从 1000m 改成 10000m：旧版打的 1000m 字节记在 legacy_new，
+    # 升级用户仍算已启用（不判 unknown 卡住 summon 前置），再点启用即原地升到 10000m。
     {
         "id": 'summon',
-        "title": '智能召唤距离限值 1000m / 配置变化不自动重启',
-        "desc": 'readDasSmartSummonMessage 把 Travel/Proximity 限值固定 1000.0f；配置变化触发器恒真，改配置不再重启 QtCar 进程（双构建适配：fsd-cn 为 SSE 指令流，按原厂反汇编定位两处 float 写入与 Utils quit 调用站点）。',
+        "title": '智能召唤距离限值 10000m / 配置变化不自动重启',
+        "desc": 'readDasSmartSummonMessage 把 Travel/Proximity 限值固定 10000.0f；配置变化触发器恒真，改配置不再重启 QtCar 进程（双构建适配：fsd-cn 为 SSE 指令流，按原厂反汇编定位两处 float 写入与 Utils quit 调用站点）。',
         "patches": [
-            {'sub': '智能召唤限值 1000m（2 处 float 写 1000.0f）', 'var': 'CG', 'off': 47460321, 'old': 'c5f857c06685c90f85b2010000c5fa114318', 'new': 'c7431800007a449090909090909090909090', 'per_build': {'fsd-cn': {'off': 44353809, 'old': '0f57c06685c90f859b0100006683fa10f30f1143180f867afbffff', 'new': 'c7431800007a446683fa10909090909090909090900f867afbffff'}, 'intel30012': {'off': 44353361, 'old': '0f57c06685c90f859b0100006683fa10f30f1143180f867afbffff', 'new': 'c7431800007a446683fa10909090909090909090900f867afbffff'}}},
-            {'sub': '智能召唤限值 1000m（2 处 float 写 1000.0f）', 'var': 'CG', 'off': 47460353, 'old': 'c5f857c06685c90f8582010000c5fa11431c', 'new': 'c7431c00007a449090909090909090909090', 'per_build': {'fsd-cn': {'off': 44353840, 'old': '0f57c06685c90f856c0100006683fa16f30f11431c0f8662fbffff', 'new': 'c7431c00007a446683fa16909090909090909090900f8662fbffff'}, 'intel30012': {'off': 44353392, 'old': '0f57c06685c90f856c0100006683fa16f30f11431c0f8662fbffff', 'new': 'c7431c00007a446683fa16909090909090909090900f8662fbffff'}}},
-            {'sub': '配置变化不自动重启 · libQtCarUtils', 'var': 'CU', 'off': 4706215, 'old': 'e8a474e3ff', 'new': 'b801000000', 'per_build': {'fsd-cn': {'off': 4675737, 'old': 'e842eee3ff', 'new': 'b801000000'}, 'intel30012': {'off': 4675737, 'old': 'e842eee3ff', 'new': 'b801000000'}}},
+            {"sub": '智能召唤限值 10000m（2 处 float 写 10000.0f）', "var": 'CG', "off": 47460321, "old": 'c5f857c06685c90f85b2010000c5fa114318', "new": 'c7431800401c469090909090909090909090', "legacy_new": ['c7431800007a449090909090909090909090'], "per_build": {'fsd-cn': {'off': 44353809, 'old': '0f57c06685c90f859b0100006683fa10f30f1143180f867afbffff', 'new': 'c7431800401c466683fa10909090909090909090900f867afbffff', 'legacy_new': ['c7431800007a446683fa10909090909090909090900f867afbffff']}, 'intel30012': {'off': 44353361, 'old': '0f57c06685c90f859b0100006683fa10f30f1143180f867afbffff', 'new': 'c7431800401c466683fa10909090909090909090900f867afbffff', 'legacy_new': ['c7431800007a446683fa10909090909090909090900f867afbffff']}}},
+            {"sub": '智能召唤限值 10000m（2 处 float 写 10000.0f）', "var": 'CG', "off": 47460353, "old": 'c5f857c06685c90f8582010000c5fa11431c', "new": 'c7431c00401c469090909090909090909090', "legacy_new": ['c7431c00007a449090909090909090909090'], "per_build": {'fsd-cn': {'off': 44353840, 'old': '0f57c06685c90f856c0100006683fa16f30f11431c0f8662fbffff', 'new': 'c7431c00401c466683fa16909090909090909090900f8662fbffff', 'legacy_new': ['c7431c00007a446683fa16909090909090909090900f8662fbffff']}, 'intel30012': {'off': 44353392, 'old': '0f57c06685c90f856c0100006683fa16f30f11431c0f8662fbffff', 'new': 'c7431c00401c466683fa16909090909090909090900f8662fbffff', 'legacy_new': ['c7431c00007a446683fa16909090909090909090900f8662fbffff']}}},
+            {"sub": '配置变化不自动重启 · libQtCarUtils', "var": 'CU', "off": 4706215, "old": 'e8a474e3ff', "new": 'b801000000', "per_build": {'fsd-cn': {'off': 4675737, 'old': 'e842eee3ff', 'new': 'b801000000'}, 'intel30012': {'off': 4675737, 'old': 'e842eee3ff', 'new': 'b801000000'}}},
         ],
     },
     {

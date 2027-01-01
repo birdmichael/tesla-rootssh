@@ -617,8 +617,8 @@ internal static class PageMcu
             "readDasSmartSummonMessage 的 Travel/Proximity 两处 float 写入固定 10000.0f；配置变化重启已由 EAP 的 Utils 补丁覆盖。");
         yield return ("otahide", "关闭 OTA / 屏蔽更新弹窗与图标",
             "canUpdate 恒返回 0（挡住倒计时与 gostaged）；fsd-cn 4 处按 .dynsym 符号重定位，原版后 3 处为函数内站点（ScheduleStatusBarItem::updateAvailableChanged / SoftwareUpdateStatusItem::updateIcon / SoftwareUpdateManager::gearChanged）。");
-        yield return ("summon", "智能召唤距离限值 1000m / 配置变化不自动重启",
-            "readDasSmartSummonMessage 把 Travel/Proximity 限值固定 1000.0f；配置变化触发器恒真，改配置不再重启 QtCar 进程（双构建适配：fsd-cn 为 SSE 指令流，按原厂反汇编定位两处 float 写入与 Utils quit 调用站点）。");
+        yield return ("summon", "智能召唤距离限值 10000m / 配置变化不自动重启",
+            "readDasSmartSummonMessage 把 Travel/Proximity 限值固定 10000.0f；配置变化触发器恒真，改配置不再重启 QtCar 进程（双构建适配：fsd-cn 为 SSE 指令流，按原厂反汇编定位两处 float 写入与 Utils quit 调用站点）。");
         yield return ("fsd", "FSD 控制权 / FSD 全能力放开",
             "VehicleUtils / DasUtils 共 12 个 FSD 相关判定恒 true（GUI + VAPI 各 12 处，共 24 处）：FSD 控制权、批准区域、FSD 应用、允许 FSD 控制、允许自动启用 FSD、驻车启动 FSD、FSD 面板启动、驻车启动偏好、FSD 目的地行为、DAS 驻车启动、DAS 全自动驾驶、DAS 全自动驾驶启用。");
         yield return ("fullscreen", "全屏 UI（扩展可视化，无需车辆模型 App）",
