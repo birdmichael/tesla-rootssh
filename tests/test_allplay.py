@@ -104,6 +104,19 @@ class PackageTests(unittest.TestCase):
         self.assertNotIn("token", result)
         self.assertEqual(self.cache.read_bytes(), data)
 
+    def test_timeout_keeps_switch_and_backup_receipts(self):
+        partial = ("BACKUP=/home/allplay-tesla/backup-1\nINSTALLED=" + SHA + "\n").encode()
+        timeout = subprocess.TimeoutExpired("offline", 1, output=partial)
+        with mock.patch.object(subprocess, "run", side_effect=timeout):
+            with self.assertRaisesRegex(ValueError, "(?s)切换至.*backup-1"):
+                ap.remote("offline", host_file=self.cache, applying=True)
+
+    def test_archive_limits(self):
+        import gzip
+        for data in (b"x" * (ap.LIMIT + 1), gzip.compress(b"x" * (2 * ap.LIMIT + 1))):
+            with self.assertRaises(ValueError):
+                ap.verify(dict(size=len(data), digest="sha256:" + hashlib.sha256(data).hexdigest()), data)
+
     def test_query_shows_artifact_without_download(self):
         item, _ = package()
         with mock.patch.object(ap, "latest", return_value=item), mock.patch.object(ap, "fetch") as download:
@@ -212,7 +225,7 @@ class InstallTests(unittest.TestCase):
         if data:
             self.assertTrue(host_file and host_file.is_file())
         if data and "expected_old=" not in cmd:
-            self.assertEqual(data, (ROOT / "tests/allplay_fixture.sh").read_bytes())
+            self.assertEqual(data, self.data)
         elif data:
             self.uploads += 1
             self.assertGreaterEqual(timeout, 360)
@@ -340,7 +353,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.uploads, 1)
         self.assertEqual(ap.latest.call_count, 2)
         self.assertEqual(ap.fetch.call_args_list.count(mock.call(URL, ap.LIMIT)), 1)
-        self.assertNotIn("token", ap.run("check"))
+        self.assertEqual(ap.run("check")["operation"], "repair")
 
     def existing(self):
         self.home.mkdir()
@@ -380,10 +393,10 @@ class InstallTests(unittest.TestCase):
         (live / "BUILD").write_text("11")
         with self.assertRaisesRegex(ValueError, "已变化"):
             ap.run("install", token)
-        self.assertNotIn("token", ap.run("check"))
+        self.assertEqual(ap.run("check")["operation"], "repair")
         self.assertEqual(self.uploads, 0)
         folder = self.make_pair()
-        ap.run("install", ap.run("check", mfi_dir=folder)["token"], folder)
+        ap.run("repair", ap.run("check", mfi_dir=folder)["token"], folder)
         self.assertEqual(self.uploads, 1)
 
     def test_update_keeps_vehicle_settings(self):
@@ -403,9 +416,36 @@ class InstallTests(unittest.TestCase):
                 ap.run("check")
         self.assertEqual(self.uploads, 0)
 
+    def test_busy_unknown_parking_and_same_version_change(self):
+        live = self.existing()
+        (live / "VERSION").write_text(SHA)
+        (live / "BUILD").write_text("11")
+        flags = self.root / "flags"
+        for busy, parked, error in [("yes", "yes", "正在安装"), ("no", "no", "P 挡"), ("no", "", "P 挡")]:
+            flags.write_text(f"STATE=pending\nRUNNING=no\nUPDATER=no\nBUSY={busy}\nPARKED={parked}\n")
+            with self.assertRaisesRegex(ValueError, error):
+                ap.run("check")
+        flags.write_text("STATE=degraded\nRUNNING=yes\nUPDATER=no\nBUSY=no\nPARKED=yes\n")
+        preview = ap.run("check")
+        self.assertIn("更新服务未就绪", preview["msg"])
+        self.assertEqual(preview["operation"], "repair")
+        with self.assertRaisesRegex(ValueError, "变化"):
+            ap.run("install", preview["token"])
+        (self.root / "generation").write_text("b" * 64)
+        with self.assertRaisesRegex(ValueError, "变化"):
+            ap.run("repair", preview["token"])
+        self.assertEqual(self.uploads, 0)
+
+    def test_recover_separately(self):
+        (self.root / "flags").write_text("STATE=pending\nRUNNING=no\nUPDATER=no\nBUSY=no\nPARKED=yes\n")
+        preview = ap.run("check")
+        self.assertEqual(preview["operation"], "recover")
+        self.assertIn("重新检查", ap.run("recover", preview["token"])["msg"])
+
     def test_post_install_status_required(self):
+        self.existing()
         (self.root / "wrong").touch()
-        with self.assertRaisesRegex(ValueError, "未确认"):
+        with self.assertRaisesRegex(ValueError, "(?s)未确认.*切换至.*previous"):
             ap.run("install", ap.run("check")["token"])
 
     def test_migrate_temporary_install(self):

@@ -51,7 +51,7 @@ def _detect_custom():
     """探测车机上已安装的自定义组件。只读，不动任何东西。"""
     cmd = (
         "if [ -f /home/tailscale-kit/bin/tailscaled ]; then echo TAILSCALE=1; else echo TAILSCALE=0; fi; "
-        "if [ -f /home/allplay-tesla/autostart.sh ]; then echo ALLPLAY=1; else echo ALLPLAY=0; fi; "
+        "if [ -f /home/allplay-tesla/.bootstrap/install.sh ] || [ -f /home/allplay-tesla/live/install.sh ] || [ -f /home/allplay-tesla/autostart.sh ]; then echo ALLPLAY=1; else echo ALLPLAY=0; fi; "
         "if [ -f /home/thirdparty/apviz-models/bin/apviz-modelsd ]; then echo MODEL=1; else echo MODEL=0; fi"
     )
     ok, out, _err = mcu_mod.ssh_ok(cmd, timeout=15)
@@ -276,12 +276,24 @@ exit 1
 
 def _restore_allplay():
     cmd = r'''
+entry=/home/allplay-tesla/.bootstrap/install.sh
+[ -f "$entry" ] || entry=/home/allplay-tesla/live/install.sh
+if [ -f "$entry" ]; then
+  /bin/sh "$entry" boot || exit 1
+  status=$(/bin/sh /home/allplay-tesla/live/install.sh status) || exit 1
+  for field in STATE=ready RUNNING=yes UPDATER=yes BUSY=no; do
+    printf '%s\n' "$status" | grep -Fxq "$field" || { echo AP_NOT_READY; exit 1; }
+  done
+  echo AP_OK
+  exit 0
+fi
+if [ -e /home/allplay-tesla/.transaction ] || [ -e /home/allplay-tesla/.epoch ]; then echo AP_DAMAGED; exit 1; fi
 AP=/home/allplay-tesla/autostart.sh
 if [ ! -f "$AP" ]; then echo AP_MISSING; exit 2; fi
 alive() {
   pgrep -x allplay-rootd >/dev/null 2>&1 && pgrep -x carplay-supervi >/dev/null 2>&1
 }
-if alive; then echo AP_ALREADY; exit 0; fi
+if alive; then echo AP_LEGACY_UNVERIFIED; exit 1; fi
 if [ -w /sys/kernel/security/xpin/enforce ]; then
   echo 0 > /sys/kernel/security/xpin/enforce 2>/dev/null || true
 fi
@@ -294,20 +306,20 @@ fi
 setsid /bin/sh "$AP" >> /home/allplay-tesla/autostart.log 2>&1 </dev/null &
 i=0
 while [ "$i" -lt 60 ]; do
-  if alive; then echo AP_OK; exit 0; fi
+  if alive; then echo AP_LEGACY_UNVERIFIED; exit 1; fi
   sleep 1
   i=$((i+1))
 done
 echo AP_TIMEOUT
 exit 1
 '''
-    rc, out, err = mcu_mod.ssh(cmd, timeout=80)
-    ok = rc == 0 and ("AP_OK" in (out or "") or "AP_ALREADY" in (out or ""))
+    rc, out, err = mcu_mod.ssh(cmd, timeout=540)
+    ok = rc == 0 and (out or "").strip().splitlines()[-1:] == ["AP_OK"]
     detail = _tail(out, err)
-    if ok and "AP_ALREADY" in (out or ""):
-        msg = "AllPlay 已在运行"
-    elif ok:
-        msg = "AllPlay 已启动"
+    if ok:
+        msg = "AllPlay 已启动，运行和更新服务均正常"
+    elif "AP_LEGACY_UNVERIFIED" in (out or ""):
+        msg = "旧版 AllPlay 进程存在，无法确认服务健康，请在⑦页检查安装。"
     else:
         msg = "AllPlay 恢复失败（可能仍在等待 QtCar 显示就绪，请稍后重试）：" + detail
     return {"ok": ok, "msg": msg, "steps": [{"step": "恢复 AllPlay", "ok": ok, "detail": detail}]}

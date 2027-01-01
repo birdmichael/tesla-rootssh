@@ -61,10 +61,13 @@ internal static class PageAllPlay
         Add(docs);
 
         string token = "";
+        string operation = "install";
         string? mfiDir = null;
         void SelectIdentity(string? folder)
         {
             mfiDir = folder;
+            operation = "install";
+            install.Text = "安装 / 更新";
             token = "";
             install.Enabled = false;
             clear.Visible = folder != null;
@@ -74,15 +77,18 @@ internal static class PageAllPlay
         SelectIdentity(null);
         async Task Run(string action, string message, string? folder = null)
         {
-            var args = action == "install" ? $"install {token}" : action;
-            if (action is "mfi" or "check" or "install" && (folder ?? mfiDir) is string path)
+            var verb = action == "install" ? operation : action;
+            var args = action == "install" ? $"{verb} {token}" : action;
+            operation = "install";
+            install.Text = "安装 / 更新";
+            if ((verb is "mfi" or "check" or "install" or "repair") && (folder ?? mfiDir) is string path)
                 args += $" --mfi-dir \"{Path.Combine(path, ".")}\"";
             token = "";
             identity.Enabled = buttons.Enabled = install.Enabled = false;
             output.Text = message;
             try
             {
-                var (code, text) = await Task.Run(() => Backend.RunPython("allplay.py", args, 960000));
+                var (code, text) = await Task.Run(() => Backend.RunPython("allplay.py", args, 1080000));
                 using var doc = JsonDocument.Parse(text);
                 var result = doc.RootElement;
                 output.Text = result.GetProperty("msg").GetString()?.ReplaceLineEndings();
@@ -90,8 +96,16 @@ internal static class PageAllPlay
                 if (action == "mfi") SelectIdentity(folder);
                 if (action == "install") SelectIdentity(null);
                 if (action == "check" && result.TryGetProperty("token", out var t) && t.GetString() is string value
-                    && Regex.IsMatch(value, "^[a-f0-9]{64}$"))
+                    && Regex.IsMatch(value, "^[a-f0-9]{64}$")
+                    && result.TryGetProperty("operation", out var op) && op.GetString() is string name
+                    && (name is "install" or "repair" or "recover"))
+                {
                     token = value;
+                    operation = name;
+                    install.Text = name switch {
+                        "repair" => "修复同版本", "recover" => "恢复中断安装", _ => "安装 / 更新"
+                    };
+                }
             }
             catch (JsonException)
             {
@@ -133,8 +147,8 @@ internal static class PageAllPlay
         check.Click += async (_, _) => await Run("check", "正在校验安装包并检查车机…");
         install.Click += async (_, _) =>
         {
-            if (MessageBox.Show(output.Text + "\n\n将安装并立即启动 AllPlay，可能重启中控和蓝牙、屏蔽 OTA，并向 U 盘写入诊断数据。请保持驻车和 SSH 连接，等待健康检查或回滚完成。",
-                "确认已安全驻车并安装 AllPlay？", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+            if (MessageBox.Show(output.Text + "\n\n本次操作可能立即启动 AllPlay，可能重启中控和蓝牙、屏蔽 OTA，并向 U 盘写入诊断数据。请保持驻车和 SSH 连接，等待健康检查或回滚完成。",
+                $"确认已安全驻车并执行「{install.Text}」？", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2) == DialogResult.Yes)
                 await Run("install", "正在复核版本、安装并检查启动状态，请保持驻车…");
         };

@@ -170,6 +170,14 @@ final class Backend: ObservableObject {
 
     @Published var apBusy = false
     @Published var apToken = ""
+    @Published var apOperation = "install"
+    var apTitle: String {
+        switch apOperation {
+        case "repair": return "修复同版本"
+        case "recover": return "恢复中断安装"
+        default: return "安装 / 更新"
+        }
+    }
     @Published var apMfiDir: String?
     @Published var apMsg = ""
 
@@ -1379,6 +1387,7 @@ extension Backend {
 extension Backend {
     func clearAllPlayIdentity() {
         apMfiDir = nil
+        apOperation = "install"
         apToken = ""
         apMsg = "未选择本地身份文件。检查安装条件时将读取车机已有身份状态。"
     }
@@ -1397,8 +1406,10 @@ extension Backend {
 
     func allPlay(_ action: String, message: String, folder: String? = nil) async {
         guard !apBusy else { return }
-        var args = action == "install" ? [action, apToken] : [action]
-        if ["mfi", "check", "install"].contains(action), let path = folder ?? apMfiDir {
+        let operation = action == "install" ? apOperation : action
+        var args = action == "install" ? [operation, apToken] : [action]
+        apOperation = "install"
+        if ["mfi", "check", "install", "repair"].contains(operation), let path = folder ?? apMfiDir {
             args += ["--mfi-dir", path]
         }
         apToken = ""
@@ -1415,7 +1426,11 @@ extension Backend {
         guard code == 0, result["ok"] as? Bool == true else { return }
         switch action {
         case "mfi": apMfiDir = folder
-        case "check": apToken = result["token"] as? String ?? ""
+        case "check":
+            guard let operation = result["operation"] as? String,
+                  ["install", "repair", "recover"].contains(operation) else { return }
+            apOperation = operation
+            apToken = result["token"] as? String ?? ""
         case "install": apMfiDir = nil
         default: break
         }
@@ -1463,10 +1478,10 @@ struct AllPlayView: View {
                             Button("检查安装条件") {
                                 Task { await backend.allPlay("check", message: "正在校验安装包并检查车机…") }
                             }
-                            Button("安装 / 更新") {
-                                guard backend.confirmDedicated(title: "确认已安全驻车并安装 AllPlay？",
-                                    text: backend.apMsg + "\n\n将安装并立即启动 AllPlay，可能重启中控和蓝牙、屏蔽 OTA，并向 U 盘写入诊断数据。请保持驻车和 SSH 连接，等待健康检查或回滚完成。",
-                                    okTitle: "确认安装") else { return }
+                            Button(backend.apTitle) {
+                                guard backend.confirmDedicated(title: "确认已安全驻车并执行「\(backend.apTitle)」？",
+                                    text: backend.apMsg + "\n\n本次操作可能立即启动 AllPlay，可能重启中控和蓝牙、屏蔽 OTA，并向 U 盘写入诊断数据。请保持驻车和 SSH 连接，等待健康检查或回滚完成。",
+                                    okTitle: backend.apTitle) else { return }
                                 Task { await backend.allPlay("install", message: "正在复核版本、安装并检查启动状态，请保持驻车…") }
                             }.buttonStyle(.borderedProminent).disabled(backend.apToken.isEmpty)
                             if backend.apBusy { ProgressView().controlSize(.small) }

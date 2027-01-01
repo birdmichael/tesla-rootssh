@@ -119,7 +119,7 @@ def latest():
 
 
 def verify(artifact, data):
-    require(len(data) == artifact["size"] and
+    require(0 < len(data) <= LIMIT and len(data) == artifact["size"] and
             "sha256:" + hashlib.sha256(data).hexdigest() == artifact["digest"],
             "Release 安装包 SHA-256 校验失败。")
     # Bound decompression before parsing any extended tar headers. The remote
@@ -166,7 +166,7 @@ def verify(artifact, data):
     manifest = control["SHA256SUMS"].decode("ascii").splitlines()
     require(sorted(manifest) == sorted(digest + "  " + path for path, digest in sums.items()),
             "包内 SHA256SUMS 与文件内容不符。")
-    return control["install.sh"], ids
+    return ids
 
 
 def read_mfi(directory):
@@ -251,16 +251,23 @@ check_digest() {
 }
 """
 
-STATUS = r"""
-cat > "$work/install.sh" || fail '无法上传状态查询脚本。'
-check_digest "$work/install.sh" "$digest"
-cd "$work"
-sh install.sh status
+UNPACK = r"""
+cat > "$work/package.tgz" || fail '上传失败，请检查车机空间。'
+check_digest "$work/package.tgz" "$digest"
+(umask 022 && tar -xozf "$work/package.tgz" -C "$work") || fail '解包失败，请检查车机空间。'
+cd "$work/allplay-tesla"
 """
+
+STATUS = UNPACK + "sh install.sh status\n"
 
 INSTALL = r"""
 [ "$(cat /proc/sys/kernel/random/boot_id)" = "$expected_boot" ] || fail '车机已变化，请重新检查。'
-set -- apply --expected-version "$expected_old"
+if [ "$action" = recover ]; then
+    set -- recover --expected-generation "$generation"
+else
+    set -- apply --expected-version "$expected_old" --expected-generation "$generation"
+    if [ "$action" = repair ]; then set -- "$@" --repair; fi
+fi
 if [ "$key_size" -gt 0 ]; then
     mkdir -m 700 "$work/identity" || fail '无法暂存 MFi 文件。'
     receive_file() {
@@ -272,34 +279,42 @@ if [ "$key_size" -gt 0 ]; then
     receive_file "$cert_size" "$work/identity/certificate.p7b"
     set -- "$@" --mfi-dir "$work/identity"
 fi
-cat > "$work/package.tgz" || fail '上传失败，请检查车机空间。'
-check_digest "$work/package.tgz" "$digest"
-(umask 022 && tar -xozf "$work/package.tgz" -C "$work") || fail '解包失败，请检查车机空间。'
-cd "$work/allplay-tesla"
-# The package owns the shared lock, version guard, migration, startup and rollback.
+""" + UNPACK + r"""
 sh install.sh "$@"
+echo ACTION_OK=yes
 sh install.sh status
 """
 
 
+def outcome(result):
+    lines = []
+    if result.get("INSTALLED"):
+        lines.append("安装器已报告切换至 " + result["INSTALLED"][:10])
+    elif result.get("ACTION_OK") == "yes":
+        lines.append("安装器已完成操作")
+    if result.get("BACKUP"):
+        lines.append("备份目录 " + result["BACKUP"])
+    return "\n".join(lines)
+
+
 def remote(cmd, data=b"", *, host_file, applying=False):
-    rc, out, err = model_manager._ssh_input(cmd, data, timeout=540 if applying else 45, host_file=host_file)
+    rc, out, err = model_manager._ssh_input(cmd, data, timeout=540 if applying else (180 if data else 45), host_file=host_file)
     result = dict(line.split("=", 1) for line in out.decode("utf-8", "replace").splitlines()
                   if "=" in line)
     if rc:
         errors = [line[6:] for line in err.decode("utf-8", "replace").splitlines()
                   if line.startswith("ERROR=")]
         detail = " ".join(errors) or result.get("ERROR") or "SSH 通道中断或操作超时。"
-        if applying and result.get("BACKUP"):
-            detail += "\n备份目录 " + result["BACKUP"]
-        if applying and not any(word in detail for word in ("正在进行", "原版本已变化", "拒绝降级")):
+        if applying and outcome(result):
+            detail += "\n" + outcome(result)
+        if applying and not any(word in detail for word in ("正在进行", "已变化", "拒绝降级", "已推迟")):
             detail += "\n请重新检查车机版本和回滚状态，勿直接重试。"
         raise ValueError(detail)
     return result
 
 
 def run(action, expected=None, mfi_dir=None):
-    pair = read_mfi(mfi_dir) if mfi_dir and action in ("mfi", "check", "install") else None
+    pair = read_mfi(mfi_dir) if mfi_dir and action in ("mfi", "check", "install", "repair") else None
     if action == "mfi":
         require(pair, "请选择 MFi 文件夹。")
         return {"msg": "证书和私钥匹配。仅在确认安装时传至车机。"}
@@ -311,7 +326,7 @@ def run(action, expected=None, mfi_dir=None):
     checksum = fetch(artifact["checksum_url"], 512).decode("ascii").split()
     require(checksum == [artifact["digest"][7:], artifact["name"]], "Release 校验文件与摘要不符。")
     data, cached = package_bytes(artifact)
-    installer, ids = verify(artifact, data)
+    ids = verify(artifact, data)
     if not cached:
         remember(data)
     if action == "verify":
@@ -321,10 +336,10 @@ def run(action, expected=None, mfi_dir=None):
 
     with tempfile.TemporaryDirectory() as temp:
         host_file = Path(temp) / "known_hosts"
-        return prepare_install(action, expected, artifact, data, installer, ids, version, pair, host_file)
+        return prepare_install(action, expected, artifact, data, ids, version, pair, host_file)
 
 
-def prepare_install(action, expected, artifact, data, installer, ids, version, pair, host_file):
+def prepare_install(action, expected, artifact, data, ids, version, pair, host_file):
     sha = artifact["commit"]
     checks = "".join("check_lib %s %s\n" % (lib, ids[key]) for key, lib in LIBS.items())
     probe = PREFLIGHT + checks
@@ -332,56 +347,61 @@ def prepare_install(action, expected, artifact, data, installer, ids, version, p
     boot = machine.get("BOOT", "")
     require(re.fullmatch("[0-9a-f-]{36}", boot), "无法确认车机启动标识。")
     peer = peer_fingerprint(host_file)
-    status = remote(SHELL + STAGE + "digest=%s\n" % hashlib.sha256(installer).hexdigest() + STATUS,
-                    installer, host_file=host_file)
-    dest = status.get("DEST")
-    old = status.get("VERSION", "")
-    layout = status.get("LAYOUT")
-    build = status.get("BUILD", "")
-    require(dest == "/home/allplay-tesla/live" and layout in ("none", "tmp", "live") and
-            re.fullmatch("0|[1-9][0-9]{0,8}", build) and status.get("IDENTITY") in ("yes", "no") and
-            re.fullmatch("unknown|none|[0-9a-f]{40}", old), "车机检查返回不完整。")
+    digest = "digest=%s\n" % artifact["digest"][7:]
+    status = remote(SHELL + STAGE + digest + STATUS, data, host_file=host_file)
+    validate_status(status)
+    old, layout, build = status["VERSION"], status["LAYOUT"], int(status["BUILD"])
     target = int(artifact["tag"].split("-")[1])
-    require(int(build) < target or (int(build) == target and old == sha),
-            "车机版本较新或同编号提交不同，已阻止覆盖，请刷新最新版本。")
+    state = status["STATE"]
     identity = status["IDENTITY"] == "yes"
+    pending = state == "pending"
+    if not pending:
+        require(build < target or (build == target and old == sha),
+                "车机版本较新或同编号提交不同，已阻止覆盖，请刷新最新版本。")
+    current = old == sha and build == target
+    operation = "recover" if pending else "repair" if current else "install"
+    if pending:
+        pair = None  # Recovery never transmits or replaces the selected identity.
     selection = [hashlib.sha256(blob).hexdigest() for blob in pair] if pair else None
-    preview = [artifact["tag"], artifact["id"], artifact["digest"], status, boot, peer, selection]
+    preview = [artifact["tag"], artifact["id"], artifact["digest"], status, boot, peer, selection, operation]
     token = hashlib.sha256(json.dumps(preview, sort_keys=True).encode()).hexdigest()
-    current = old == sha and layout == "live" and int(build) == target
     if action == "check":
         label = {"none": "未安装", "unknown": "旧版未记录提交"}.get(old, old[:10])
-        operation = {"none": "首次安装", "tmp": "迁移临时安装", "live": "更新持久安装"}[layout]
+        job = {"none": "首次安装", "tmp": "迁移临时安装", "live": "更新持久安装"}[layout]
         if current:
-            operation = "已是最新版本" + ("，将重新安装并写入身份" if pair else "")
-        if build != "0":
-            label += "（#%s）" % build
-        message = "%s\n三项 Build ID 匹配，车机当前%s。%s，目标 %s。" % (
-            version, label, operation, dest)
+            job = "已是同版，如需重新安装请选择「修复同版本」"
+        if pending:
+            job = "上次切换中断，仅恢复原安装。完成后重新检查，不传输新身份"
+        message = "%s\n三项 Build ID 匹配。检测版本 %s（#%d），目标 %s。\n%s\n%s。" % (
+            version, label, build, status["DEST"], describe(status), job)
         if pair:
             message += "\n" + ("将备份并替换原 MFi 身份。" if identity else "将写入所选 MFi 身份文件。")
             message += "\n请确认车机 SSH 指纹 " + peer
-        elif not identity:
-            message += "\n缺少授权 MFi 身份文件，配对前需另行准备。"
-        else:
-            message += "\n保留车机已有的 MFi 身份。"
-        if current and not pair:
-            return {"msg": message}
-        return {"msg": message, "token": token}
+        elif not pending:
+            message += "\n" + ("保留车机已有的 MFi 身份。" if identity else "缺少授权 MFi 身份文件，配对前需另行准备。")
+        return {"msg": message, "token": token, "operation": operation}
 
-    require(action == "install" and expected == token and (not current or pair),
-            "Release、身份或车机状态已变化，请重新检查并确认。")
-    params = "digest=%s\nexpected_boot=%s\nexpected_old=%s\n" % (artifact["digest"][7:], boot, old)
+    require(action == operation and expected == token, "操作、Release、身份或车机状态已变化，请重新检查并确认。")
+    params = digest + "action=%s\nexpected_boot=%s\nexpected_old=%s\ngeneration=%s\n" % (
+        operation, boot, old, status["GENERATION"])
     key, cert = pair or (b"", b"")
     params += "key_size=%d\ncert_size=%d\n" % (len(key), len(cert))
     result = remote(probe + STAGE + params + INSTALL, key + cert + data, host_file=host_file, applying=True)
-    require(result.get("INSTALLED") == result.get("VERSION") == sha and
-            result.get("BUILD") == str(target) and result.get("LAYOUT") == "live" and
-            result.get("DEST") == dest and result.get("IDENTITY") == ("yes" if pair or identity else "no"),
-            "未确认安装后的版本或身份状态，请重新检查车机。")
-    message = "已安装并启动 %s（%s），健康检查通过。\n持久目录 %s" % (artifact["tag"], sha[:10], dest)
-    if result.get("BACKUP"):
-        message += "\n原目录备份在 " + result["BACKUP"]
+    try:
+        validate_status(result, before=False)
+        if pending:
+            require(result["STATE"] in ("none", "legacy") or
+                    (result["STATE"] == "ready" and result["RUNNING"] == result["UPDATER"] == "yes"),
+                    "恢复尚未完成。")
+            return {"msg": "已执行恢复，请重新检查安装条件。\n" + describe(result) + "\n" + outcome(result)}
+        require(result.get("INSTALLED") == result["VERSION"] == sha and
+                result["BUILD"] == str(target) and result["LAYOUT"] == "live" and
+                result["STATE"] == "ready" and result["UPDATER"] == result["RUNNING"] == "yes" and
+                result["IDENTITY"] == ("yes" if pair or identity else "no"),
+                "未确认安装后的版本、运行或身份状态。")
+    except ValueError as exc:
+        raise ValueError(f"{exc}\n{outcome(result)}\n{describe(result)}\n请重新检查，勿直接重试。") from None
+    message = "已安装并启动 %s，健康检查通过。\n%s\n%s" % (artifact["tag"], describe(result), outcome(result))
     if pair:
         message += "\n已写入所选 MFi 身份文件。"
     elif not identity:
@@ -389,9 +409,34 @@ def prepare_install(action, expected, artifact, data, installer, ids, version, p
     return {"msg": message}
 
 
+STATES = {"none": "未安装", "legacy": "旧版", "ready": "已就绪", "degraded": "需修复",
+          "pending": "切换未完成", "failed": "上次安装失败"}
+
+
+def describe(status):
+    def active(key):
+        return {"yes": "正常", "no": "未就绪"}.get(status.get(key), "未知")
+    location = {"none": "无安装目录", "tmp": "临时目录", "live": "持久目录"}.get(status.get("LAYOUT"), "目录未知")
+    return "%s（%s），运行状态%s，更新服务%s。" % (
+        location, STATES.get(status.get("STATE"), "未知"), active("RUNNING"), active("UPDATER"))
+
+
+def validate_status(status, before=True):
+    require(status.get("BUSY") != "yes", "车机正在安装或更新，请等待完成后重新检查。")
+    require(status.get("DEST") == "/home/allplay-tesla/live" and
+            status.get("LAYOUT") in ("none", "tmp", "live") and status.get("STATE") in STATES and
+            re.fullmatch("0|[1-9][0-9]{0,8}", status.get("BUILD", "")) and
+            re.fullmatch("unknown|none|[0-9a-f]{40}", status.get("VERSION", "")) and
+            re.fullmatch("[0-9a-f]{64}", status.get("GENERATION", "")) and
+            all(status.get(k) in ("yes", "no") for k in ("BUSY", "RUNNING", "UPDATER", "IDENTITY")),
+            "车机检查返回不完整。")
+    if before:
+        require(status.get("PARKED") == "yes", "未确认车辆静止且处于 P 挡，已停止操作。")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("latest", "verify", "check", "install", "mfi"))
+    parser.add_argument("action", choices=("latest", "verify", "check", "install", "repair", "recover", "mfi"))
     parser.add_argument("token", nargs="?")
     parser.add_argument("--mfi-dir")
     args = parser.parse_args()

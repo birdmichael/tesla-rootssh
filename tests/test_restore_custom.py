@@ -168,11 +168,16 @@ class TestRestoreTailscaleAllPlay(unittest.TestCase):
             r = restore._restore_tailscale()
         self.assertFalse(r["ok"])
 
-    def test_allplay_already_running(self):
+    def test_allplay_two_processes_are_not_health(self):
         with mock.patch.object(restore.mcu_mod, "ssh", return_value=(0, "AP_ALREADY\n", "")):
             r = restore._restore_allplay()
-        self.assertTrue(r["ok"])
-        self.assertIn("已在运行", r["msg"])
+        self.assertFalse(r["ok"])
+        with mock.patch.object(restore.mcu_mod, "ssh", return_value=(1, "AP_NOT_READY", "")) as run:
+            self.assertFalse(restore._restore_allplay()["ok"])
+            cmd = run.call_args.args[0]
+            for field in ("STATE=ready", "RUNNING=yes", "UPDATER=yes", "BUSY=no"):
+                self.assertIn(field, cmd)
+            self.assertLess(cmd.index(".bootstrap/install.sh"), cmd.index("pgrep"))
 
     def test_allplay_started(self):
         with mock.patch.object(restore.mcu_mod, "ssh", return_value=(0, "AP_OK\n", "")):

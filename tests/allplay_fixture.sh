@@ -19,13 +19,28 @@ if [ "$layout" != none ]; then
     if [ -f "$src/BUILD" ]; then build=$(cat "$src/BUILD"); fi
     if [ -s "$src/identity/identity.pk8" ] && [ -s "$src/identity/certificate.p7b" ]; then identity=yes; fi
 fi
+generation=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+if [ -f generation ]; then generation=$(cat generation); fi
 case $1 in
 status)
     printf 'DEST=/home/allplay-tesla/live\nVERSION=%s\nIDENTITY=%s\nLAYOUT=%s\nBUILD=%s\n' "$version" "$identity" "$layout" "$build"
+    printf 'GENERATION=%s\n' "$generation"
+    if [ -f flags ]; then cat flags; else
+        printf 'STATE=ready\nRUNNING=yes\nUPDATER=yes\nBUSY=no\nPARKED=yes\n'
+    fi
+    exit 0 ;;
+recover)
+    [ "$#" = 3 ] && [ "$2" = --expected-generation ] && [ "$3" = "$generation" ] || exit 1
+    rm flags
     exit 0 ;;
 apply)
     [ "$2" = --expected-version ] && [ "$3" = "$version" ] || fail '版本已变化'
-    shift 3 ;;
+    [ "$4" = --expected-generation ] && [ "$5" = "$generation" ] || fail '代次已变化'
+    shift 5
+    if [ "$version" = "$(cat "$PACKAGE_ROOT/VERSION")" ]; then
+        [ "$1" = --repair ] || exit 1
+        shift
+    fi ;;
 *) exit 1 ;;
 esac
 if [ -f error ]; then fail "$(cat error)"; fi
