@@ -1465,9 +1465,9 @@ struct AllPlayView: View {
                             }
                             Button("安装 / 更新") {
                                 guard backend.confirmDedicated(title: "确认已安全驻车并安装 AllPlay？",
-                                    text: backend.apMsg + "\n\n将备份已有目录并切换程序文件。安装后不会自动启动服务。",
+                                    text: backend.apMsg + "\n\n将安装并立即启动 AllPlay，可能重启中控和蓝牙、屏蔽 OTA，并向 U 盘写入诊断数据。请保持驻车和 SSH 连接，等待健康检查或回滚完成。",
                                     okTitle: "确认安装") else { return }
-                                Task { await backend.allPlay("install", message: "正在复核版本、备份并安装…") }
+                                Task { await backend.allPlay("install", message: "正在复核版本、安装并检查启动状态，请保持驻车…") }
                             }.buttonStyle(.borderedProminent).disabled(backend.apToken.isEmpty)
                             if backend.apBusy { ProgressView().controlSize(.small) }
                         }.disabled(backend.apBusy)
@@ -1477,7 +1477,7 @@ struct AllPlayView: View {
                     }.padding(10)
                 } label: { Label("AllPlay 最新正式版", systemImage: "shippingbox") }
                 Text("安装后如何生效").font(.headline)
-                Text("首次安装写入 /tmp/allplay-tesla，重启后失效。已有受支持的自启安装会更新持久副本，下次按原方式启动时生效。安装包不含 MFi 身份文件。")
+                Text("安装包会更新 /home/allplay-tesla/live 持久副本，从 /tmp 运行并立即启动。保留配对数据和车机更新设置。安装包不含 MFi 身份文件。")
                 Text("上游启动流程可能重启中控和蓝牙、屏蔽 OTA，并向 U 盘写入诊断数据。启动前请阅读项目说明。")
                     .foregroundStyle(.secondary)
                 Link("查看 AllPlay 安装与使用说明", destination: URL(string: "https://github.com/birdmichael/allplay-tesla")!)

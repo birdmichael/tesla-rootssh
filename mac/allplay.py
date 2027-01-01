@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Install the upstream Bm Carplay Atom package without starting vehicle services."""
+"""Verify the public Atom release and delegate deployment to its installer."""
 import argparse
 import base64
-from contextlib import nullcontext
+import gzip
 import hashlib
 import io
 import json
@@ -27,12 +27,13 @@ LIBS = {
     "FRAMEWORK": "libQtCarUIFramework",
     "QTCORE": "libQtCore",
 }
-PROGRAMS = {
+PROGRAMS = {"install.sh", "bin/allplay-updater"} | {
     "bin/" + p for p in ("allplay-rootd", "allplay-usb", "allplay-btbridge",
                          "carplay-allplay", "carplay-supervisor", "carplay-view")
 } | {"apps/AllPlayView/libAllPlayView.so", "restart_media.sh", "bsa-dg-overlay.sh",
      "inject/ptrace_call", "inject/allplay_sched4.so"}
-FILES = PROGRAMS | {"apps/AllPlayView/allplay.png", "apps/AllPlayView/app.conf",
+FILES = PROGRAMS | {"VERSION", "BUILD", "SHA256SUMS",
+                    "apps/AllPlayView/allplay.png", "apps/AllPlayView/app.conf",
                     "licenses/qrcodegen.txt", PROFILE + "qtcar.layout",
                     PROFILE + "qtcar.appbox", PROFILE + "qtcar.buildids"}
 
@@ -97,7 +98,7 @@ def latest():
     # The publisher tags atom-<run number>-<short SHA> and targets the full SHA.
     # Trust GitHub's Latest selection: a slower, older build may be published later.
     commit = release.get("target_commitish", "")
-    match = re.fullmatch(r"atom-([1-9][0-9]*)-([0-9a-f]{10})", tag)
+    match = re.fullmatch(r"atom-([1-9][0-9]{0,8})-([0-9a-f]{10})", tag)
     require(match and re.fullmatch(r"[0-9a-f]{40}", commit) and commit.startswith(match[2]),
             "最新 Release 的标签与发布提交不匹配。")
     assets = release["assets"]
@@ -121,31 +122,51 @@ def verify(artifact, data):
     require(len(data) == artifact["size"] and
             "sha256:" + hashlib.sha256(data).hexdigest() == artifact["digest"],
             "Release 安装包 SHA-256 校验失败。")
-    archive = data
+    # Bound decompression before parsing any extended tar headers. The remote
+    # tar must see exactly the same regular files and paths as Python.
+    with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+        raw = stream.read(2 * LIMIT + 1)
+    require(len(raw) <= 2 * LIMIT, "安装包解压后超过大小限制。")
 
     # Follow upstream tests/test_ci_package.py. Never extract an unchecked archive.
     expected = {"allplay-tesla/" + f for f in FILES}
     dirs = {str(p) for f in expected for p in PurePosixPath(f).parents if str(p) != "."}
-    total = 0
+    sums = {}
+    control = {}
     ids = {}
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar:
         for item in tar:
-            if item.isdir() and item.name in dirs and not item.mode & 0o7022:
+            require(item.offset_data == item.offset + 512 and not item.pax_headers and
+                    item.type in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE),
+                    "安装包文件或权限异常。")
+            if item.isdir() and item.size == 0 and item.name in dirs and not item.mode & 0o7022:
                 dirs.remove(item.name)
                 continue
-            total += item.size
             require(item.isfile() and item.name in expected and item.size > 0 and
-                    total <= LIMIT * 2 and not item.mode & 0o7022, "安装包文件或权限异常。")
+                    not item.mode & 0o7022, "安装包文件或权限异常。")
             expected.remove(item.name)
             path = item.name.split("/", 1)[1]
-            require(path not in PROGRAMS or item.mode & 0o111 == 0o111, "安装包缺少执行权限。")
+            require(item.mode & 0o111 == (0o111 if path in PROGRAMS else 0), "安装包执行权限异常。")
+            content = tar.extractfile(item).read()
+            if path != "SHA256SUMS":
+                sums[path] = hashlib.sha256(content).hexdigest()
+            if path in ("VERSION", "BUILD", "SHA256SUMS", "install.sh"):
+                control[path] = content
             if path == PROFILE + "qtcar.buildids":
-                for line in tar.extractfile(item).read().decode().splitlines():
+                for line in content.decode().splitlines():
                     match = re.fullmatch(r"ALLPLAY_QTCAR_(\w+)_BUILD_ID=([0-9a-f]{40})", line)
                     require(match and match[1] in LIBS and match[1] not in ids, "Build ID 清单异常。")
                     ids[match[1]] = match[2]
+        require(not raw[tar.offset:].strip(b"\0"), "安装包尾部异常。")
+    require("install.sh" in control, "旧版完整包缺少统一入口 install.sh，请等待新版正式 Release。已停止安装。")
     require(not expected and ids.keys() == LIBS.keys(), "安装包缺少组件或 Build ID。")
-    return archive, ids
+    require(control["VERSION"] == (artifact["commit"] + "\n").encode(), "包内 VERSION 与发布提交不符。")
+    require(control["BUILD"] == (artifact["tag"].split("-")[1] + "\n").encode(),
+            "包内 BUILD 与发布编号不符。")
+    manifest = control["SHA256SUMS"].decode("ascii").splitlines()
+    require(sorted(manifest) == sorted(digest + "  " + path for path, digest in sums.items()),
+            "包内 SHA256SUMS 与文件内容不符。")
+    return control["install.sh"], ids
 
 
 def read_mfi(directory):
@@ -194,9 +215,12 @@ def peer_fingerprint(host_file):
 
 # The vehicle does not ship readelf. Match the complete ELF GNU build-id note
 # (namesz=4, descsz=20, type=3, GNU\0) in the library's initial note segment.
-PREFLIGHT = r"""
+SHELL = r"""
 set -eu
 fail() { echo "ERROR=$1"; exit 1; }
+"""
+
+PREFLIGHT = SHELL + r"""
 [ "$(uname -m)" = x86_64 ] && grep -qi 'model name.*Intel.*Atom' /proc/cpuinfo ||
     fail '仅支持 Intel Atom MCU2。'
 command -v sha256sum >/dev/null || fail '车机缺少 sha256sum，无法校验安装包。'
@@ -216,72 +240,27 @@ check_lib() {
 }
 """
 
-TARGET = r"""
-inspect_target() {
-home=/home/allplay-tesla
-[ ! -L "$home" ] || fail '无法确认 AllPlay 持久目录。'
-if [ -e "$home/live" ] || [ -L "$home/live" ] || [ -e "$home/autostart.sh" ]; then
-    [ -f "$home/autostart.sh" ] && [ -d "$home/live" ] &&
-        grep -Eq '^[[:space:]]*[^#[:space:]].*/live([^a-zA-Z0-9_-]|$)' "$home/autostart.sh" || fail '现有自启布局不受支持，已保留原安装。'
-    dest=$home/live
-else
-    dest=/tmp/allplay-tesla
-    command -v pgrep >/dev/null || fail '无法确认运行状态。'
-    if pgrep -x allplay-rootd >/dev/null || pgrep -x carplay-supervi >/dev/null; then
-        fail '临时目录正在使用，请先停止 AllPlay。'
-    fi
-fi
-[ ! -L "$dest" ] || fail '目标是符号链接，已停止。'
-if [ -e "$dest" ]; then
-    [ -f "$dest/restart_media.sh" ] && [ -f "$dest/bin/allplay-rootd" ] ||
-        fail '无法识别已有安装或检测到 hosted 包，已停止。'
-fi
-boot=$(cat /proc/sys/kernel/random/boot_id) || fail '无法确认当前车机。'
-echo "BOOT=$boot"
-echo "DEST=$dest"
-old=none
-if [ -d "$dest" ]; then
-    old=unknown
-    marker=$dest/.rootssh-version
-    if [ -f "$marker" ] && [ ! -L "$marker" ]; then
-        old=$(head -c 40 "$marker")
-        case "$old" in *[!0-9a-f]*) old=unknown;; esac
-        [ "${#old}" = 40 ] || old=unknown
-    fi
-fi
-echo "VERSION=$old"
-identity=no
-if [ -s "$dest/identity/identity.pk8" ] && [ -s "$dest/identity/certificate.p7b" ]; then
-    identity=yes
-fi
-echo "IDENTITY=$identity"
+STAGE = r"""
+umask 077
+work=$(mktemp -d /tmp/.rootssh-allplay.XXXXXXXX) || fail '无法暂存安装文件。'
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+check_digest() {
+    actual=$(sha256sum "$1") || fail '车机无法计算 SHA-256。'
+    [ "${actual%% *}" = "$2" ] || fail '车机端安装包校验失败。'
 }
-inspect_target
+"""
+
+STATUS = r"""
+cat > "$work/install.sh" || fail '无法上传状态查询脚本。'
+check_digest "$work/install.sh" "$digest"
+cd "$work"
+sh install.sh status
 """
 
 INSTALL = r"""
-[ "$boot" = "$expected_boot" ] && [ "$dest" = "$expected_dest" ] ||
-    fail '车机或安装目录已变化，请重新检查。'
-umask 077
-base=${dest%/*}
-lock=$base/.rootssh-allplay.lock
-mkdir "$lock" || fail '安装锁已存在，请检查是否有未完成的安装。'
-trap 'rmdir "$lock"' EXIT
-work=$(mktemp -d "$base/.allplay.XXXXXXXX") || fail '不能创建暂存目录。'
-backup=$work/previous
-cleanup() {
-    if [ -d "$backup" ] && [ ! -e "$dest" ]; then
-        mv "$backup" "$dest" || echo "ERROR=请检查备份 $backup"
-    fi
-    rm -f "$work/package.tgz"
-    rm -rf "$work/identity"
-    rm -rf "$work/allplay-tesla"
-    rmdir "$work" 2>/dev/null || :
-    rmdir "$lock"
-}
-trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
-# A selected pair travels only on the SSH input stream, outside the public archive.
+[ "$(cat /proc/sys/kernel/random/boot_id)" = "$expected_boot" ] || fail '车机已变化，请重新检查。'
+set -- apply --expected-version "$expected_old"
 if [ "$key_size" -gt 0 ]; then
     mkdir -m 700 "$work/identity" || fail '无法暂存 MFi 文件。'
     receive_file() {
@@ -291,44 +270,31 @@ if [ "$key_size" -gt 0 ]; then
     }
     receive_file "$key_size" "$work/identity/identity.pk8"
     receive_file "$cert_size" "$work/identity/certificate.p7b"
+    set -- "$@" --mfi-dir "$work/identity"
 fi
 cat > "$work/package.tgz" || fail '上传失败，请检查车机空间。'
-actual=$(sha256sum "$work/package.tgz") || fail '车机无法计算安装包的 SHA-256。'
-[ "${actual%% *}" = "$digest" ] || fail '车机端安装包校验失败。'
+check_digest "$work/package.tgz" "$digest"
 (umask 022 && tar -xozf "$work/package.tgz" -C "$work") || fail '解包失败，请检查车机空间。'
-new=$work/allplay-tesla
-[ -x "$new/restart_media.sh" ] && [ -x "$new/bin/allplay-rootd" ] || fail '解包后权限异常。'
-printf '%s\n' "$version" > "$new/.rootssh-version"
-# Upload can take minutes. Recheck while holding the lock, before touching old data.
-inspect_target
-[ "$dest" = "$expected_dest" ] && [ "$old" = "$expected_old" ] && [ "$identity" = "$expected_identity" ] ||
-    fail '原安装已变化，请重新检查。'
-if [ "$key_size" -gt 0 ]; then
-    mv "$work/identity" "$new/identity" || fail '写入 MFi 文件失败，保留原安装。'
-fi
-if [ -d "$dest" ]; then
-    for entry in identity phone-state wired-pair; do
-        if [ "$entry" = identity ] && [ "$key_size" -gt 0 ]; then continue; fi
-        if [ -e "$dest/$entry" ] || [ -L "$dest/$entry" ]; then
-            [ -d "$dest/$entry" ] && [ ! -L "$dest/$entry" ] ||
-                fail "原安装的 $entry 路径异常，已停止。"
-            cp -a "$dest/$entry" "$new/" || fail "无法保留 $entry，已停止。"
-        fi
-    done
-    mv "$dest" "$backup" || fail '无法备份原目录，安装已停止。'
-    echo "BACKUP=$backup"
-fi
-mv "$new" "$dest" || fail '切换失败，请核对原目录和备份。'
-echo "INSTALLED=$version"
+cd "$work/allplay-tesla"
+# The package owns the shared lock, version guard, migration, startup and rollback.
+sh install.sh "$@"
+sh install.sh status
 """
 
 
-def remote(cmd, data=b"", host_file=None):
-    rc, out, _ = model_manager._ssh_input(cmd, data, timeout=150 if data else 30, host_file=host_file)
+def remote(cmd, data=b"", *, host_file, applying=False):
+    rc, out, err = model_manager._ssh_input(cmd, data, timeout=540 if applying else 45, host_file=host_file)
     result = dict(line.split("=", 1) for line in out.decode("utf-8", "replace").splitlines()
                   if "=" in line)
-    require(rc == 0, result.get("ERROR") or ("未确认安装结果，请检查 SSH 通道和车机目录。"
-                                            if data else "车机检查失败，请确认①页 SSH 通道已连通。"))
+    if rc:
+        errors = [line[6:] for line in err.decode("utf-8", "replace").splitlines()
+                  if line.startswith("ERROR=")]
+        detail = " ".join(errors) or result.get("ERROR") or "SSH 通道中断或操作超时。"
+        if applying and result.get("BACKUP"):
+            detail += "\n备份目录 " + result["BACKUP"]
+        if applying and not any(word in detail for word in ("正在进行", "原版本已变化", "拒绝降级")):
+            detail += "\n请重新检查车机版本和回滚状态，勿直接重试。"
+        raise ValueError(detail)
     return result
 
 
@@ -345,54 +311,75 @@ def run(action, expected=None, mfi_dir=None):
     checksum = fetch(artifact["checksum_url"], 512).decode("ascii").split()
     require(checksum == [artifact["digest"][7:], artifact["name"]], "Release 校验文件与摘要不符。")
     data, cached = package_bytes(artifact)
-    archive, ids = verify(artifact, data)
+    installer, ids = verify(artifact, data)
     if not cached:
         remember(data)
     if action == "verify":
         source = "已复用与最新版一致的缓存" if cached else "已下载最新完整包"
-        return {"msg": version + "\n" + source + "，SHA-256、文件清单和 Build ID 清单校验通过。"
+        return {"msg": version + "\n" + source + "，VERSION、BUILD、SHA-256、文件清单和 Build ID 清单校验通过。"
                 "\n本次仅校验安装包。安装前请检查安装条件。"}
 
-    with (tempfile.TemporaryDirectory() if pair else nullcontext()) as temp:
-        host_file = Path(temp) / "known_hosts" if temp else None
-        return prepare_install(action, expected, artifact, archive, ids, version, pair, host_file)
+    with tempfile.TemporaryDirectory() as temp:
+        host_file = Path(temp) / "known_hosts"
+        return prepare_install(action, expected, artifact, data, installer, ids, version, pair, host_file)
 
 
-def prepare_install(action, expected, artifact, archive, ids, version, pair, host_file):
+def prepare_install(action, expected, artifact, data, installer, ids, version, pair, host_file):
     sha = artifact["commit"]
     checks = "".join("check_lib %s %s\n" % (lib, ids[key]) for key, lib in LIBS.items())
-    probe = PREFLIGHT + checks + TARGET
-    status = remote(probe, host_file=host_file)
+    probe = PREFLIGHT + checks
+    machine = remote(probe + 'echo "BOOT=$(cat /proc/sys/kernel/random/boot_id)"\n', host_file=host_file)
+    boot = machine.get("BOOT", "")
+    require(re.fullmatch("[0-9a-f-]{36}", boot), "无法确认车机启动标识。")
+    peer = peer_fingerprint(host_file)
+    status = remote(SHELL + STAGE + "digest=%s\n" % hashlib.sha256(installer).hexdigest() + STATUS,
+                    installer, host_file=host_file)
     dest = status.get("DEST")
-    boot = status.get("BOOT", "")
     old = status.get("VERSION", "")
-    require(dest in ("/tmp/allplay-tesla", "/home/allplay-tesla/live") and
-            re.fullmatch("[0-9a-f-]{36}", boot) and status.get("IDENTITY") in ("yes", "no") and
+    layout = status.get("LAYOUT")
+    build = status.get("BUILD", "")
+    require(dest == "/home/allplay-tesla/live" and layout in ("none", "tmp", "live") and
+            re.fullmatch("0|[1-9][0-9]{0,8}", build) and status.get("IDENTITY") in ("yes", "no") and
             re.fullmatch("unknown|none|[0-9a-f]{40}", old), "车机检查返回不完整。")
+    target = int(artifact["tag"].split("-")[1])
+    require(int(build) < target or (int(build) == target and old == sha),
+            "车机版本较新或同编号提交不同，已阻止覆盖，请刷新最新版本。")
     identity = status["IDENTITY"] == "yes"
-    peer = peer_fingerprint(host_file) if pair else None
     selection = [hashlib.sha256(blob).hexdigest() for blob in pair] if pair else None
-    preview = [artifact["tag"], artifact["id"], artifact["digest"], status, peer, selection]
+    preview = [artifact["tag"], artifact["id"], artifact["digest"], status, boot, peer, selection]
     token = hashlib.sha256(json.dumps(preview, sort_keys=True).encode()).hexdigest()
+    current = old == sha and layout == "live" and int(build) == target
     if action == "check":
-        label = {"none": "未安装", "unknown": "未记录版本"}.get(old, old[:10])
-        message = "%s\n三项 Build ID 匹配，目标目录为 %s（%s）。" % (version, dest, label)
+        label = {"none": "未安装", "unknown": "旧版未记录提交"}.get(old, old[:10])
+        operation = {"none": "首次安装", "tmp": "迁移临时安装", "live": "更新持久安装"}[layout]
+        if current:
+            operation = "已是最新版本" + ("，将重新安装并写入身份" if pair else "")
+        if build != "0":
+            label += "（#%s）" % build
+        message = "%s\n三项 Build ID 匹配，车机当前%s。%s，目标 %s。" % (
+            version, label, operation, dest)
         if pair:
             message += "\n" + ("将备份并替换原 MFi 身份。" if identity else "将写入所选 MFi 身份文件。")
             message += "\n请确认车机 SSH 指纹 " + peer
+        elif not identity:
+            message += "\n缺少授权 MFi 身份文件，配对前需另行准备。"
         else:
-            message += "\n" + ("将保留车机已有的 MFi 身份。" if identity else "缺少授权 MFi 身份文件，安装后暂不能配对。")
+            message += "\n保留车机已有的 MFi 身份。"
+        if current and not pair:
+            return {"msg": message}
         return {"msg": message, "token": token}
 
-    require(action == "install" and expected == token, "Release 或车机状态已变化，请重新检查并确认。")
-    params = "version=%s\ndigest=%s\nexpected_boot=%s\nexpected_dest=%s\n" % (
-        sha, hashlib.sha256(archive).hexdigest(), boot, dest)
-    params += "expected_old=%s\nexpected_identity=%s\n" % (old, status["IDENTITY"])
+    require(action == "install" and expected == token and (not current or pair),
+            "Release、身份或车机状态已变化，请重新检查并确认。")
+    params = "digest=%s\nexpected_boot=%s\nexpected_old=%s\n" % (artifact["digest"][7:], boot, old)
     key, cert = pair or (b"", b"")
     params += "key_size=%d\ncert_size=%d\n" % (len(key), len(cert))
-    result = remote(probe + params + INSTALL, key + cert + archive, host_file=host_file)
-    require(result.get("INSTALLED") == sha, "未确认安装结果，请检查车机目录。")
-    message = "已安装 %s 到 %s，尚未启动。" % (sha[:10], dest)
+    result = remote(probe + STAGE + params + INSTALL, key + cert + data, host_file=host_file, applying=True)
+    require(result.get("INSTALLED") == result.get("VERSION") == sha and
+            result.get("BUILD") == str(target) and result.get("LAYOUT") == "live" and
+            result.get("DEST") == dest and result.get("IDENTITY") == ("yes" if pair or identity else "no"),
+            "未确认安装后的版本或身份状态，请重新检查车机。")
+    message = "已安装并启动 %s（%s），健康检查通过。\n持久目录 %s" % (artifact["tag"], sha[:10], dest)
     if result.get("BACKUP"):
         message += "\n原目录备份在 " + result["BACKUP"]
     if pair:

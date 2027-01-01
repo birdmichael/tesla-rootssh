@@ -1,0 +1,48 @@
+# Minimal offline package double. All paths are relative to an isolated test root.
+set -eu
+PACKAGE_ROOT=$PWD
+cd "${TEST_ROOT:?}"
+live=$PWD/home/live
+src=$live
+layout=none
+if [ -d "$live" ]; then layout=live
+elif [ -d tmp/allplay-tesla ]; then layout=tmp; src=$PWD/tmp/allplay-tesla
+fi
+fail() { echo "ERROR=$1" >&2; exit 1; }
+version=none
+build=0
+identity=no
+if [ "$layout" != none ]; then
+    [ -f "$src/restart_media.sh" ] || fail '布局不受支持'
+    version=unknown
+    if [ -f "$src/VERSION" ]; then version=$(cat "$src/VERSION"); fi
+    if [ -f "$src/BUILD" ]; then build=$(cat "$src/BUILD"); fi
+    if [ -s "$src/identity/identity.pk8" ] && [ -s "$src/identity/certificate.p7b" ]; then identity=yes; fi
+fi
+case $1 in
+status)
+    printf 'DEST=/home/allplay-tesla/live\nVERSION=%s\nIDENTITY=%s\nLAYOUT=%s\nBUILD=%s\n' "$version" "$identity" "$layout" "$build"
+    exit 0 ;;
+apply)
+    [ "$2" = --expected-version ] && [ "$3" = "$version" ] || fail '版本已变化'
+    shift 3 ;;
+*) exit 1 ;;
+esac
+if [ -f error ]; then fail "$(cat error)"; fi
+mkdir -p home
+cp -R "$PACKAGE_ROOT" home/new
+if [ "$layout" != none ]; then
+    for item in identity phone-state wired-pair; do
+        if [ -d "$src/$item" ]; then cp -Rp "$src/$item" home/new/; fi
+    done
+    mv "$src" home/previous
+    echo BACKUP=/home/allplay-tesla/previous
+fi
+if [ "$#" -gt 0 ]; then
+    [ "$1" = --mfi-dir ] && [ "$#" = 2 ] || exit 1
+    rm -rf home/new/identity
+    cp -Rp "$2" home/new/identity
+fi
+mv home/new "$live"
+echo "INSTALLED=$(cat "$live/VERSION")"
+if [ -f wrong ]; then echo 3 > "$live/BUILD"; fi

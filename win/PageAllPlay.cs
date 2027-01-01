@@ -49,7 +49,7 @@ internal static class PageAllPlay
         };
         Add(output);
         Add(Ui.Group("安装后如何生效"));
-        Add(Ui.Text("首次安装写入 /tmp/allplay-tesla，重启后失效。已有受支持的自启安装会更新持久副本，下次按原方式启动时生效。安装包不含 MFi 身份文件。"));
+        Add(Ui.Text("安装包会更新 /home/allplay-tesla/live 持久副本，从 /tmp 运行并立即启动。保留配对数据和车机更新设置。安装包不含 MFi 身份文件。"));
         Add(Ui.Sub1("上游启动流程可能重启中控和蓝牙、屏蔽 OTA，并向 U 盘写入诊断数据。启动前请阅读项目说明。"));
         var docs = new LinkLabel { AutoSize = true, LinkColor = Ui.Accent, Text = "查看 AllPlay 安装与使用说明" };
         docs.LinkClicked += (_, _) =>
@@ -82,7 +82,7 @@ internal static class PageAllPlay
             output.Text = message;
             try
             {
-                var (code, text) = await Task.Run(() => Backend.RunPython("allplay.py", args, 480000));
+                var (code, text) = await Task.Run(() => Backend.RunPython("allplay.py", args, 960000));
                 using var doc = JsonDocument.Parse(text);
                 var result = doc.RootElement;
                 output.Text = result.GetProperty("msg").GetString()?.ReplaceLineEndings();
@@ -133,10 +133,10 @@ internal static class PageAllPlay
         check.Click += async (_, _) => await Run("check", "正在校验安装包并检查车机…");
         install.Click += async (_, _) =>
         {
-            if (MessageBox.Show(output.Text + "\n\n将备份已有目录并切换程序文件。安装后不会自动启动服务。",
+            if (MessageBox.Show(output.Text + "\n\n将安装并立即启动 AllPlay，可能重启中控和蓝牙、屏蔽 OTA，并向 U 盘写入诊断数据。请保持驻车和 SSH 连接，等待健康检查或回滚完成。",
                 "确认已安全驻车并安装 AllPlay？", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2) == DialogResult.Yes)
-                await Run("install", "正在复核版本、备份并安装…");
+                await Run("install", "正在复核版本、安装并检查启动状态，请保持驻车…");
         };
         return panel;
     }
