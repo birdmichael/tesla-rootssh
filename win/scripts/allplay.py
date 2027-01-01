@@ -282,7 +282,14 @@ fi
 """ + UNPACK + r"""
 sh install.sh "$@"
 echo ACTION_OK=yes
-sh install.sh status
+# The service observes the completed transaction asynchronously and may
+# clear its previous failure marker on the next tick. Never repeat apply.
+for retry in 0 1 2 3; do
+    status=$(sh install.sh status) || exit 1
+    printf '%s\n' "$status" | grep -Fxq STATE=failed || break
+    [ "$retry" = 3 ] || sleep 1
+done
+printf '%s\n' "$status"
 """
 
 
@@ -350,6 +357,13 @@ def prepare_install(action, expected, artifact, data, ids, version, pair, host_f
     digest = "digest=%s\n" % artifact["digest"][7:]
     status = remote(SHELL + STAGE + digest + STATUS, data, host_file=host_file)
     validate_status(status)
+    blocked = blockers(status)
+    if blocked:
+        diagnostics = "%s\n检测版本 %s（#%s）。%s\n仅诊断，不能安装、修复或恢复。\n%s" % (
+            version, status["VERSION"][:10], status["BUILD"], describe(status), "\n".join(blocked))
+        if action == "check":
+            return {"msg": diagnostics}
+        raise ValueError(diagnostics)
     old, layout, build = status["VERSION"], status["LAYOUT"], int(status["BUILD"])
     target = int(artifact["tag"].split("-")[1])
     state = status["STATE"]
@@ -388,15 +402,17 @@ def prepare_install(action, expected, artifact, data, ids, version, pair, host_f
     params += "key_size=%d\ncert_size=%d\n" % (len(key), len(cert))
     result = remote(probe + STAGE + params + INSTALL, key + cert + data, host_file=host_file, applying=True)
     try:
-        validate_status(result, before=False)
+        validate_status(result)
+        require(result["BUSY"] == "no", "车机正在更新，无法确认操作结果。")
         if pending:
-            require(result["STATE"] in ("none", "legacy") or
-                    (result["STATE"] == "ready" and result["RUNNING"] == result["UPDATER"] == "yes"),
-                    "恢复尚未完成。")
+            require(result["STATE"] == "none" or
+                    (result["STATE"] == "legacy" and result["RUNNING"] == "yes") or
+                    (result["STATE"] == "ready" and result["CHAIN"] == result["RUNNING"] == result["UPDATER"] == "yes"),
+                    "恢复后未确认服务就绪。")
             return {"msg": "已执行恢复，请重新检查安装条件。\n" + describe(result) + "\n" + outcome(result)}
         require(result.get("INSTALLED") == result["VERSION"] == sha and
                 result["BUILD"] == str(target) and result["LAYOUT"] == "live" and
-                result["STATE"] == "ready" and result["UPDATER"] == result["RUNNING"] == "yes" and
+                result["STATE"] == "ready" and result["CHAIN"] == result["UPDATER"] == result["RUNNING"] == "yes" and
                 result["IDENTITY"] == ("yes" if pair or identity else "no"),
                 "未确认安装后的版本、运行或身份状态。")
     except ValueError as exc:
@@ -417,21 +433,37 @@ def describe(status):
     def active(key):
         return {"yes": "正常", "no": "未就绪"}.get(status.get(key), "未知")
     location = {"none": "无安装目录", "tmp": "临时目录", "live": "持久目录"}.get(status.get("LAYOUT"), "目录未知")
-    return "%s（%s），运行状态%s，更新服务%s。" % (
-        location, STATES.get(status.get("STATE"), "未知"), active("RUNNING"), active("UPDATER"))
+    chain = "完整" if status.get("CHAIN") == "yes" else "未确认"
+    return "%s（%s），启动链%s，运行状态%s，更新服务%s。" % (
+        location, STATES.get(status.get("STATE"), "未知"), chain, active("RUNNING"), active("UPDATER"))
 
 
-def validate_status(status, before=True):
-    require(status.get("BUSY") != "yes", "车机正在安装或更新，请等待完成后重新检查。")
+def blockers(status):
+    reasons = []
+    if status["BUSY"] == "yes":
+        reasons.append("车机正在安装或更新，请等待完成后重新检查。")
+    if status["MOTION"] != "fresh":
+        reasons.append("缺少带可靠时间戳的车况源，或数据已过期。仅挂入 P 挡无法解除限制。")
+    elif status["PARKED"] != "yes":
+        reasons.append("未确认车辆静止且处于 P 挡。")
+    if status["IDLE"] != "yes":
+        reasons.append("无法确认空闲。请结束投屏。运行中的旧版可能没有空闲心跳，请在安全驻车后按旧版说明停止服务，保留配对目录再检查。")
+    return reasons
+
+
+def validate_status(status):
+    require(status.get("PROTOCOL") == "2", "安装包缺少新版状态协议，已停止。")
     require(status.get("DEST") == "/home/allplay-tesla/live" and
             status.get("LAYOUT") in ("none", "tmp", "live") and status.get("STATE") in STATES and
             re.fullmatch("0|[1-9][0-9]{0,8}", status.get("BUILD", "")) and
             re.fullmatch("unknown|none|[0-9a-f]{40}", status.get("VERSION", "")) and
             re.fullmatch("[0-9a-f]{64}", status.get("GENERATION", "")) and
-            all(status.get(k) in ("yes", "no") for k in ("BUSY", "RUNNING", "UPDATER", "IDENTITY")),
+            all(status.get(k) in ("yes", "no") for k in ("BUSY", "RUNNING", "UPDATER", "IDENTITY",
+                                                           "CHAIN", "IDLE", "PARKED")) and
+            status.get("MOTION") in ("fresh", "missing", "invalid", "stale"),
             "车机检查返回不完整。")
-    if before:
-        require(status.get("PARKED") == "yes", "未确认车辆静止且处于 P 挡，已停止操作。")
+    if status["STATE"] == "ready" and status["CHAIN"] == "no":
+        status["STATE"] = "degraded"
 
 
 if __name__ == "__main__":

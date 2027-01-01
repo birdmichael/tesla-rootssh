@@ -25,7 +25,13 @@ case $1 in
 status)
     printf 'DEST=/home/allplay-tesla/live\nVERSION=%s\nIDENTITY=%s\nLAYOUT=%s\nBUILD=%s\n' "$version" "$identity" "$layout" "$build"
     printf 'GENERATION=%s\n' "$generation"
-    if [ -f flags ]; then cat flags; else
+    if [ -f protocol ]; then cat protocol; else
+        printf 'PROTOCOL=2\nCHAIN=yes\nMOTION=fresh\nIDLE=yes\n'
+    fi
+    if [ -f fail-once ] && [ "$version" != none ]; then
+        rm fail-once
+        printf 'STATE=failed\nRUNNING=yes\nUPDATER=yes\nBUSY=no\nPARKED=yes\n'
+    elif [ -f flags ]; then cat flags; else
         printf 'STATE=ready\nRUNNING=yes\nUPDATER=yes\nBUSY=no\nPARKED=yes\n'
     fi
     exit 0 ;;

@@ -32,7 +32,7 @@ internal static class PageAllPlay
         Add(identity);
         Add(Ui.Sub1("选择含有授权 identity.pk8 和 certificate.p7b 的文件夹。仅在确认安装后传至车机。"));
         Add(Ui.Group("AllPlay 最新正式版"));
-        Add(Ui.Sub1("无需登录 GitHub。下载并校验可在连接车机前完成，也可以直接检查安装条件。"));
+        Add(Ui.Sub1("无需登录 GitHub。可先下载并校验。检查安装条件时若无可信车况时间戳或无法确认空闲，仅显示诊断结果。"));
         var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
         var latest = Ui.Btn("刷新最新版本", 130);
         var verify = Ui.Btn("下载并校验", 130);

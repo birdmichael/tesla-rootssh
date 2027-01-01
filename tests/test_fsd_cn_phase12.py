@@ -12,6 +12,12 @@ import tempfile
 import unittest
 from unittest import mock
 
+# Narrow test selections may skip the early discovery module.
+if __package__:
+    from . import test_000_transport_guard
+else:
+    import test_000_transport_guard
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAC_DIR = os.path.join(ROOT, "mac")
 WIN_DIR = os.path.join(ROOT, "win", "scripts")

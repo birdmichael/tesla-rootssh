@@ -5,6 +5,12 @@ import sys
 import unittest
 from unittest import mock
 
+# Narrow test selections may skip the early discovery module.
+if __package__:
+    from . import test_000_transport_guard
+else:
+    import test_000_transport_guard
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAC_DIR = os.path.join(ROOT, "mac")
 if MAC_DIR not in sys.path:

@@ -9,6 +9,12 @@ import tarfile
 import tempfile
 import unittest
 from unittest import mock
+
+# Narrow test selections may skip the early discovery module.
+if __package__:
+    from . import test_000_transport_guard
+else:
+    import test_000_transport_guard
 import json
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -421,10 +427,11 @@ class InstallTests(unittest.TestCase):
         (live / "VERSION").write_text(SHA)
         (live / "BUILD").write_text("11")
         flags = self.root / "flags"
-        for busy, parked, error in [("yes", "yes", "正在安装"), ("no", "no", "P 挡"), ("no", "", "P 挡")]:
+        for busy, parked, error in [("yes", "yes", "正在安装"), ("no", "no", "P 挡")]:
             flags.write_text(f"STATE=pending\nRUNNING=no\nUPDATER=no\nBUSY={busy}\nPARKED={parked}\n")
-            with self.assertRaisesRegex(ValueError, error):
-                ap.run("check")
+            diagnostics = ap.run("check")
+            self.assertNotIn("token", diagnostics)
+            self.assertIn(error, diagnostics["msg"])
         flags.write_text("STATE=degraded\nRUNNING=yes\nUPDATER=no\nBUSY=no\nPARKED=yes\n")
         preview = ap.run("check")
         self.assertIn("更新服务未就绪", preview["msg"])
@@ -436,11 +443,42 @@ class InstallTests(unittest.TestCase):
             ap.run("repair", preview["token"])
         self.assertEqual(self.uploads, 0)
 
+    def test_read_only_motion_and_idle_diagnostics(self):
+        protocol = self.root / "protocol"
+        for motion, idle in (("missing", "yes"), ("invalid", "yes"), ("stale", "yes"), ("fresh", "no")):
+            protocol.write_text(f"PROTOCOL=2\nCHAIN=no\nMOTION={motion}\nIDLE={idle}\n")
+            diagnostic = ap.run("check")
+            self.assertNotIn("token", diagnostic)
+            self.assertIn("空闲心跳" if idle == "no" else "车况源", diagnostic["msg"])
+            with self.assertRaisesRegex(ValueError, "仅诊断"):
+                ap.run("install", "invalid")
+        protocol.write_text("PROTOCOL=1\n")
+        with self.assertRaisesRegex(ValueError, "状态协议"):
+            ap.run("check")
+        self.assertEqual(self.uploads, 0)
+
+    def test_damaged_chain_offers_explicit_repair(self):
+        live = self.existing()
+        (live / "VERSION").write_text(SHA)
+        (live / "BUILD").write_text("11")
+        (self.root / "protocol").write_text("PROTOCOL=2\nCHAIN=no\nMOTION=fresh\nIDLE=yes\n")
+        preview = ap.run("check")
+        self.assertEqual(preview["operation"], "repair")
+        self.assertIn("需修复", preview["msg"])
+        with self.assertRaisesRegex(ValueError, "(?s)未确认.*备份目录"):
+            ap.run("repair", preview["token"])
+
     def test_recover_separately(self):
         (self.root / "flags").write_text("STATE=pending\nRUNNING=no\nUPDATER=no\nBUSY=no\nPARKED=yes\n")
         preview = ap.run("check")
         self.assertEqual(preview["operation"], "recover")
         self.assertIn("重新检查", ap.run("recover", preview["token"])["msg"])
+
+    def test_service_clears_previous_failure_without_second_apply(self):
+        (self.root / "fail-once").touch()
+        ap.run("install", ap.run("check")["token"])
+        self.assertEqual(self.uploads, 1)
+        self.assertFalse((self.root / "fail-once").exists())
 
     def test_post_install_status_required(self):
         self.existing()

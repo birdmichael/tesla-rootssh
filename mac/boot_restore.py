@@ -127,6 +127,89 @@ def collect_stock_hashes():
     return hashes, ""
 
 
+# Same entry selection for manual restore and the generated boot hook.
+ALLPLAY_RESUME = r"""
+ap=/home/allplay-tesla
+run=/tmp/allplay-tesla
+fail_ap() { echo "$1"; exit 1; }
+marker() { [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ]; }
+pending() { marker "$ap/.transaction" || marker "$ap/.bootstrap/prepared"; }
+modern() { pending || marker "$ap/.epoch"; }
+has_marker() {
+    for file in "$ap/.transaction" "$ap/.bootstrap/prepared" "$ap/.epoch"; do
+        if [ -e "$file" ] || [ -L "$file" ]; then return 0; fi
+    done
+    return 1
+}
+entry_ok() (
+    [ ! -L "$1" ] && cd "$1" && [ ! -L bin ] && marker SHA256SUMS || exit 1
+    for file in install.sh bin/allplay-updater; do
+        marker "$file" || exit 1
+        hash=$(sha256sum "$file") || exit 1
+        grep -Fxq "$hash" SHA256SUMS || exit 1
+    done
+)
+field() { printf '%s\n' "$status" | grep -Fxq "$1"; }
+[ ! -L "$ap" ] || fail_ap AP_DAMAGED
+recovered=no
+if modern; then
+    # A broken bootstrap can fall back to live. Never retry a rejected boot
+    # through a different entry (parking, transaction and lock gates still apply).
+    entry=$ap/.bootstrap/install.sh
+    if ! entry_ok "$ap/.bootstrap"; then
+        entry_ok "$ap/live" || fail_ap AP_DAMAGED
+        entry=$ap/live/install.sh
+    fi
+    status=$(/bin/sh "$entry" status) || fail_ap AP_STATUS_ERROR
+    field PROTOCOL=2 && field BUSY=no || fail_ap AP_NOT_READY
+    if pending; then field STATE=pending || fail_ap AP_DAMAGED; fi
+    /bin/sh "$entry" boot || fail_ap AP_BOOT_FAILED
+    if modern; then
+        pending && fail_ap AP_PENDING
+        entry_ok "$ap/live" || fail_ap AP_DAMAGED
+        status=$(/bin/sh "$ap/live/install.sh" status) || fail_ap AP_STATUS_ERROR
+        for key in PROTOCOL=2 CHAIN=yes STATE=ready RUNNING=yes UPDATER=yes BUSY=no; do
+            field "$key" || fail_ap AP_NOT_READY
+        done
+        echo AP_OK
+        exit 0
+    fi
+    # Recovery may have restored the previous legacy hook and removed the epoch.
+    recovered=yes
+fi
+has_marker && fail_ap AP_DAMAGED
+hook=$ap/autostart.sh
+legacy_alive() {
+    [ -S /run/allplay-rootd.sock ] && [ -f "$run/workers" ] || return 1
+    read -r rx view gen < "$run/workers" || return 1
+    worker "$(cat "$run/rootd.pid")" allplay-rootd &&
+    worker "$(cat "$run/supervisor.pid")" carplay-supervisor &&
+    worker "$rx" carplay-allplay && worker "$view" carplay-view
+}
+worker() {
+    case "$1" in ''|*[!0-9]*) return 1;; esac
+    [ "$(readlink "/proc/$1/exe")" = "$run/bin/$2" ]
+}
+if ! legacy_alive; then
+    if marker "$hook"; then
+        grep -Eq '/(\.bootstrap|live)/install\.sh' "$hook" && fail_ap AP_DAMAGED
+    elif [ "$recovered" != yes ] || [ ! -d "$run" ]; then
+        fail_ap AP_MISSING
+    fi
+    if marker "$hook" && ! pgrep -x allplay-rootd >/dev/null 2>&1 && ! pgrep -x carplay-supervi >/dev/null 2>&1; then
+        setsid /bin/sh "$hook" >> "$ap/autostart.log" 2>&1 </dev/null &
+    fi
+    i=0
+    until legacy_alive; do
+        [ "$i" -lt 60 ] || fail_ap AP_LEGACY_UNVERIFIED
+        sleep 1
+        i=$((i+1))
+    done
+fi
+echo AP_LEGACY_OK
+"""
+
+
 def render_boot_restore(stock_hashes):
     """生成车机端 /home/tesla/car-menu/boot_restore.sh（busybox sh，纯文本）。"""
     lines = [
@@ -401,21 +484,13 @@ def render_boot_restore(stock_hashes):
         "  fi",
         "fi",
         "# 自动拉起 AllPlay（继承当前 cpuset/low_prio_ui，避开 CPU 1 音频核）",
-        'AP_ENTRY=/home/allplay-tesla/.bootstrap/install.sh',
-        '[ -f "$AP_ENTRY" ] || AP_ENTRY=/home/allplay-tesla/live/install.sh',
-        'if [ -f "$AP_ENTRY" ]; then',
-        '  setsid /bin/sh "$AP_ENTRY" boot >> "$ALLPLAY_LOG" 2>&1 </dev/null &',
-        '  log "allplay boot requested; package verifies runtime and update service"',
-        'elif [ -e /home/allplay-tesla/.epoch ] || [ -e /home/allplay-tesla/.transaction ]; then',
-        '  log "allplay installer missing; check installation"',
-        'elif [ -f "$ALLPLAY_SH" ]; then',
-        "  if ! { pgrep -x allplay-rootd >/dev/null 2>&1 && pgrep -x carplay-supervi >/dev/null 2>&1; }; then",
-        '    setsid /bin/sh "$ALLPLAY_SH" >> "$ALLPLAY_LOG" 2>&1 </dev/null &',
-        '    log "allplay autostart launched"',
-        "  else",
-        '    log "legacy allplay processes found; health unverified"',
-        "  fi",
-        "fi",
+        'if [ -f "$ALLPLAY_SH" ] || [ -s /home/allplay-tesla/.epoch ] || '
+        '[ -s /home/allplay-tesla/.transaction ] || [ -s /home/allplay-tesla/.bootstrap/prepared ]; then',
+        '  (',
+        ALLPLAY_RESUME,
+        '  ) >> "$ALLPLAY_LOG" 2>&1 </dev/null &',
+        '  log "allplay autostart launched; see log for verified result"',
+        'fi',
         'log "=== boot restore done ==="',
         "exit 0",
         "",

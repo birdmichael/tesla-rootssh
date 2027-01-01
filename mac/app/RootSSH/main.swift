@@ -1466,7 +1466,7 @@ struct AllPlayView: View {
                 } label: { Label("MFi 身份文件（可选）", systemImage: "key.fill") }
                 GroupBox {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text("无需登录 GitHub。下载并校验可在连接车机前完成，也可以直接检查安装条件。")
+                        Text("无需登录 GitHub。可先下载并校验。检查安装条件时若无可信车况时间戳或无法确认空闲，仅显示诊断结果。")
                             .foregroundStyle(.secondary)
                         HStack(spacing: 10) {
                             Button("刷新最新版本") {

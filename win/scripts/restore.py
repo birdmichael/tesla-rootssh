@@ -27,6 +27,7 @@ import mcu_mod  # noqa: E402
 import car_patch  # noqa: E402
 import sr_enhance  # noqa: E402
 import eap_mod  # noqa: E402
+import boot_restore  # noqa: E402
 import trs_state  # noqa: E402
 
 STEP_TIMEOUT_MS = None
@@ -51,7 +52,7 @@ def _detect_custom():
     """探测车机上已安装的自定义组件。只读，不动任何东西。"""
     cmd = (
         "if [ -f /home/tailscale-kit/bin/tailscaled ]; then echo TAILSCALE=1; else echo TAILSCALE=0; fi; "
-        "if [ -f /home/allplay-tesla/.bootstrap/install.sh ] || [ -f /home/allplay-tesla/live/install.sh ] || [ -f /home/allplay-tesla/autostart.sh ]; then echo ALLPLAY=1; else echo ALLPLAY=0; fi; "
+        "if [ -s /home/allplay-tesla/.epoch ] || [ -s /home/allplay-tesla/.transaction ] || [ -s /home/allplay-tesla/.bootstrap/prepared ] || [ -f /home/allplay-tesla/autostart.sh ]; then echo ALLPLAY=1; else echo ALLPLAY=0; fi; "
         "if [ -f /home/thirdparty/apviz-models/bin/apviz-modelsd ]; then echo MODEL=1; else echo MODEL=0; fi"
     )
     ok, out, _err = mcu_mod.ssh_ok(cmd, timeout=15)
@@ -275,49 +276,15 @@ exit 1
 
 
 def _restore_allplay():
-    cmd = r'''
-entry=/home/allplay-tesla/.bootstrap/install.sh
-[ -f "$entry" ] || entry=/home/allplay-tesla/live/install.sh
-if [ -f "$entry" ]; then
-  /bin/sh "$entry" boot || exit 1
-  status=$(/bin/sh /home/allplay-tesla/live/install.sh status) || exit 1
-  for field in STATE=ready RUNNING=yes UPDATER=yes BUSY=no; do
-    printf '%s\n' "$status" | grep -Fxq "$field" || { echo AP_NOT_READY; exit 1; }
-  done
-  echo AP_OK
-  exit 0
-fi
-if [ -e /home/allplay-tesla/.transaction ] || [ -e /home/allplay-tesla/.epoch ]; then echo AP_DAMAGED; exit 1; fi
-AP=/home/allplay-tesla/autostart.sh
-if [ ! -f "$AP" ]; then echo AP_MISSING; exit 2; fi
-alive() {
-  pgrep -x allplay-rootd >/dev/null 2>&1 && pgrep -x carplay-supervi >/dev/null 2>&1
-}
-if alive; then echo AP_LEGACY_UNVERIFIED; exit 1; fi
-if [ -w /sys/kernel/security/xpin/enforce ]; then
-  echo 0 > /sys/kernel/security/xpin/enforce 2>/dev/null || true
-fi
-if [ -d /sys/fs/cgroup/memory/apps ]; then
-  echo $$ > /sys/fs/cgroup/memory/apps/cgroup.procs 2>/dev/null || true
-fi
-if [ -d /sys/fs/cgroup/cpuset/low_prio_ui ]; then
-  echo $$ > /sys/fs/cgroup/cpuset/low_prio_ui/cgroup.procs 2>/dev/null || true
-fi
-setsid /bin/sh "$AP" >> /home/allplay-tesla/autostart.log 2>&1 </dev/null &
-i=0
-while [ "$i" -lt 60 ]; do
-  if alive; then echo AP_LEGACY_UNVERIFIED; exit 1; fi
-  sleep 1
-  i=$((i+1))
-done
-echo AP_TIMEOUT
-exit 1
-'''
-    rc, out, err = mcu_mod.ssh(cmd, timeout=540)
-    ok = rc == 0 and (out or "").strip().splitlines()[-1:] == ["AP_OK"]
+    rc, out, err = mcu_mod.ssh(boot_restore.ALLPLAY_RESUME, timeout=540)
+    receipt = (out or "").strip().splitlines()[-1:]
+    ok = rc == 0 and receipt in (["AP_OK"], ["AP_LEGACY_OK"])
     detail = _tail(out, err)
     if ok:
-        msg = "AllPlay 已启动，运行和更新服务均正常"
+        msg = ("旧版 AllPlay 已启动，已确认运行进程与服务套接字" if receipt == ["AP_LEGACY_OK"]
+               else "AllPlay 已启动，运行和更新服务均正常")
+    elif any(code in (out or "") for code in ("AP_DAMAGED", "AP_NOT_READY", "AP_BOOT_FAILED", "AP_PENDING", "AP_STATUS_ERROR")):
+        msg = "AllPlay 启动或状态核验未完成，请在⑦页检查车况、启动链和恢复状态。" + detail
     elif "AP_LEGACY_UNVERIFIED" in (out or ""):
         msg = "旧版 AllPlay 进程存在，无法确认服务健康，请在⑦页检查安装。"
     else:
