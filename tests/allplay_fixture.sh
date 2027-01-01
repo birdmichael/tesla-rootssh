@@ -42,6 +42,13 @@ status)
     if [ -f protocol ]; then cat protocol; else
         printf 'PROTOCOL=2\nCHAIN=%s\nMOTION=fresh\nIDLE=yes\n' "$chain"
     fi
+    if [ -f observer ]; then
+        cat observer
+    elif [ -f flags ] && grep -Fxq STATE=pending flags; then
+        echo RECOVERY_IDLE=yes
+    else
+        echo RECOVERY_IDLE=no
+    fi
     if [ -f fail-once ] && [ "$version" != none ]; then
         rm fail-once
         printf 'STATE=failed\nRUNNING=yes\nUPDATER=yes\nBUSY=no\nPARKED=yes\n'
@@ -52,6 +59,9 @@ status)
 recover)
     [ "$#" = 3 ] && [ "$2" = --expected-generation ] && [ "$3" = "$generation" ] || exit 1
     rm flags
+    echo RECOVERED=yes
+    if [ -f restored-health ]; then state=$(cat restored-health); fi
+    echo "RESTORED_HEALTH=$state"
     exit 0 ;;
 apply)
     [ "$2" = --expected-version ] && [ "$3" = "$version" ] || fail '版本已变化'

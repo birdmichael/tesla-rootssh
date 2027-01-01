@@ -61,11 +61,13 @@ internal static class PageAllPlay
         };
         Add(docs);
 
+        int requestId = 0;
         string token = "";
         string operation = "install";
         string? mfiDir = null;
         void SelectIdentity(string? folder)
         {
+            requestId++;
             mfiDir = folder;
             operation = "install";
             install.Text = "安装 / 更新";
@@ -78,6 +80,8 @@ internal static class PageAllPlay
         SelectIdentity(null);
         async Task Run(string action, string message, string? folder = null)
         {
+            bool query = action == "latest";
+            int request = ++requestId;
             var verb = action == "install" ? operation : action;
             var args = action == "install" ? $"{verb} {token}" : action;
             operation = "install";
@@ -85,11 +89,14 @@ internal static class PageAllPlay
             if ((verb is "mfi" or "check" or "install" or "repair" or "upgrade-repair") && (folder ?? mfiDir) is string path)
                 args += $" --mfi-dir \"{Path.Combine(path, ".")}\"";
             token = "";
-            identity.Enabled = buttons.Enabled = install.Enabled = false;
+            install.Enabled = false;
+            if (query) latest.Enabled = false;
+            else identity.Enabled = buttons.Enabled = false;
             output.Text = message;
             try
             {
                 var (code, text) = await Task.Run(() => Backend.RunPython("allplay.py", args, 1080000));
+                if (panel.IsDisposed || request != requestId) return;
                 using var doc = JsonDocument.Parse(text);
                 var result = doc.RootElement;
                 output.Text = result.GetProperty("msg").GetString()?.ReplaceLineEndings();
@@ -114,8 +121,12 @@ internal static class PageAllPlay
             }
             finally
             {
-                identity.Enabled = buttons.Enabled = true;
-                install.Enabled = token.Length > 0;
+                if (!panel.IsDisposed && query) latest.Enabled = true;
+                if (!panel.IsDisposed && !query)
+                {
+                    identity.Enabled = buttons.Enabled = true;
+                    install.Enabled = token.Length > 0;
+                }
             }
         }
         choose.Click += async (_, _) =>
@@ -137,7 +148,7 @@ internal static class PageAllPlay
         bool queried = false;
         async void QueryOnFirstShow(object? sender, EventArgs e)
         {
-            if (!panel.Visible || queried || !panel.IsHandleCreated) return;
+            if (!panel.Visible || queried || !panel.IsHandleCreated || !buttons.Enabled) return;
             queried = true;
             await Run("latest", "正在查询 GitHub Releases…");
         }

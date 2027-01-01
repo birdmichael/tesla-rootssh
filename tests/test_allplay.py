@@ -179,6 +179,15 @@ class PackageTests(unittest.TestCase):
                 ap.run("check")
             remote.assert_not_called()
 
+    def test_latest_does_not_disable_diagnosis_or_replace_its_result(self):
+        swift = (ROOT / "mac/app/RootSSH/main.swift").read_text()
+        windows = (ROOT / "win/PageAllPlay.cs").read_text()
+        self.assertIn("if query { apQuerying = true } else { apBusy = true }", swift)
+        self.assertIn("guard request == apRequest else { return }", swift)
+        self.assertIn("if (query) latest.Enabled = false;", windows)
+        self.assertIn("else identity.Enabled = buttons.Enabled = false;", windows)
+        self.assertIn("panel.IsDisposed || request != requestId", windows)
+
     def test_both_platforms(self):
         self.assertEqual((ROOT / "mac/allplay.py").read_bytes(),
                          (ROOT / "win/scripts/allplay.py").read_bytes())
@@ -503,6 +512,28 @@ class InstallTests(unittest.TestCase):
         self.assertIn("需修复", preview["msg"])
         with self.assertRaisesRegex(ValueError, "(?s)未确认.*备份目录"):
             ap.run("repair", preview["token"])
+
+    def test_pending_requires_independent_observation_before_token_and_again_before_upload(self):
+        (self.root / "flags").write_text("STATE=pending\nRUNNING=yes\nUPDATER=no\nBUSY=no\nPARKED=yes\n")
+        proof = self.root / "observer"
+        for answer in ("", "no", "unknown"):
+            proof.write_text("RECOVERY_IDLE=" + answer + "\n" if answer else "")
+            result = ap.run("check")
+            self.assertNotIn("token", result)
+            self.assertIn("恢复空闲证据", result["msg"])
+        proof.write_text("RECOVERY_IDLE=yes\n")
+        approved = ap.run("check")
+        self.assertEqual(approved["operation"], "recover")
+        proof.write_text("RECOVERY_IDLE=no\n")
+        with self.assertRaisesRegex(ValueError, "恢复空闲证据"):
+            ap.run("recover", approved["token"])
+        self.assertEqual(self.uploads, 0)
+
+    def test_recovery_receipt_must_match_observed_state(self):
+        (self.root / "flags").write_text("STATE=pending\nRUNNING=no\nUPDATER=no\nBUSY=no\nPARKED=yes\n")
+        (self.root / "restored-health").write_text("ready")
+        with self.assertRaisesRegex(ValueError, "恢复回执"):
+            ap.run("recover", ap.run("check")["token"])
 
     def test_recover_separately(self):
         (self.root / "flags").write_text("STATE=pending\nRUNNING=no\nUPDATER=no\nBUSY=no\nPARKED=yes\n")

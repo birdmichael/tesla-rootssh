@@ -474,9 +474,12 @@ def prepare_install(action, expected, artifact, data, ids, version, pair, host_f
         validate_status(result)
         require(result["BUSY"] == "no", "车机正在更新，无法确认操作结果。")
         if pending:
+            require(result.get("ACTION_OK") == result.get("RECOVERED") == "yes" and
+                    result.get("RESTORED_HEALTH") == result["STATE"],
+                    "恢复回执缺失或与后验状态不一致。")
             if result["STATE"] == "none":
                 require(result["LAYOUT"] == result["VERSION"] == "none" and result["BUILD"] == "0" and
-                        result["RUNNING"] == result["UPDATER"] == "no" and result.get("ACTION_OK") == "yes",
+                        result["RUNNING"] == result["UPDATER"] == "no",
                         "回滚后安装状态不一致。")
                 return {"msg": "首次安装已回滚，当前未安装。请重新检查安装条件。\n" + outcome(result)}
             require((result["STATE"] == "legacy" and result["RUNNING"] == "yes") or
@@ -519,7 +522,12 @@ def blockers(status):
         reasons.append("缺少带可靠时间戳的车况源，或数据已过期。仅挂入 P 挡无法解除限制。")
     elif status["PARKED"] != "yes":
         reasons.append("未确认车辆静止且处于 P 挡。")
-    if status["IDLE"] != "yes":
+    # For interrupted transactions the package status probe can observe
+    # workers independently of the daemon. An ordinary idle bit is insufficient.
+    if status["STATE"] == "pending":
+        if status["IDLE"] != "yes" or status.get("RECOVERY_IDLE") != "yes":
+            reasons.append("未取得新的恢复空闲证据。请结束投屏并保持驻车，再用支持恢复观察的安装包重新检查。")
+    elif status["IDLE"] != "yes":
         reasons.append("无法确认空闲。请结束投屏。运行中的旧版可能没有空闲心跳，请在安全驻车后按旧版说明停止服务，保留配对目录再检查。")
     return reasons
 

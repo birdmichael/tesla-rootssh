@@ -74,6 +74,82 @@ def interrupt(operation, fault):
         raise AssertionError("missing fault " + fault)
 
 
+def mock(name):
+    return Path("/tmp/mock-" + name)
+
+
+def snapshot_recovery():
+    # Real runtime layout after upgrade uses links. Recreate an older independent
+    # tmp directory, with A present before stop and B arriving just after stop.
+    state = CACHE / "phone-state"
+    assert state.is_symlink()
+    state.unlink()
+    state.mkdir()
+    for old in (LIVE / "phone-state").iterdir():
+        old.unlink()
+    (state / "id").write_text("A")
+    mock("write-b").touch()
+    interrupt("repair", "stop-crash")
+    assert (state / "id").read_text() == "B"
+    deploy("recover")
+    assert (LIVE / "phone-state/id").read_text() == "B"
+    assert (state / "id").read_text() == "B"
+    print("Recovery preferred B in surviving tmp over stale snapshot A")
+
+    assert state.is_symlink()
+    state.unlink()
+    state.mkdir()
+    (LIVE / "phone-state/id").unlink()
+    (state / "id").write_text("A")
+    mock("clear").touch()
+    interrupt("repair", "stop-crash")
+    assert not (state / "id").exists()
+    deploy("recover")
+    assert not (LIVE / "phone-state/id").exists() and not (state / "id").exists()
+    print("Cleared tmp data stayed absent after recovery")
+
+
+def observe_recovery(partial):
+    interrupt("repair", "start-crash")
+    assert JOURNAL.exists() and mock("running").exists() and not mock("updater").exists()
+    assert mock("no-listener").exists()
+    if partial:
+        mock("no-listener").unlink()
+        mock("partial").touch()
+    mock("unknown").touch()
+    assert "token" not in ap.run("check")
+    mock("unknown").unlink()
+    preview = ap.run("check")
+    assert preview.get("operation") == "recover", preview["msg"]
+    # Remove evidence after preview. A previously issued token cannot substitute
+    # for another observation or for the installer's in-lock verification.
+    BUSY.touch()
+    try:
+        ap.run("recover", preview["token"])
+    except ValueError as exc:
+        assert "空闲" in str(exc)
+    else:
+        raise AssertionError("Stale recovery authorization was accepted")
+    assert JOURNAL.exists()
+    BUSY.unlink()
+    if partial:
+        interrupt("recover", "repark")
+        assert mock("moving").exists() and JOURNAL.exists()
+        assert "token" not in ap.run("check")
+        time.sleep(6)
+        assert JOURNAL.exists() and not mock("updater").exists()
+        mock("moving").unlink()
+        for _ in range(30):
+            if not JOURNAL.exists():
+                break
+            time.sleep(1)
+    else:
+        deploy("recover")
+    assert not JOURNAL.exists() and mock("updater").exists()
+    assert "STATE=ready" in shell("sh /home/allplay-tesla/live/install.sh status")[1]
+    print("Independent observation passed:", "partial workers and second shift" if partial else "no listener")
+
+
 def main():
     assert not HOME.exists() and not CACHE.exists()
     archive, = Path.cwd().glob("*.tar.gz")
@@ -103,7 +179,10 @@ def main():
     print("Original status refused authorization without motion evidence")
 
     # Keep the published entry script. Replace only the updater and rebuild the manifest.
+    sentinel = b"ALLPLAY_ISOLATED_TEST_DOUBLE_ONLY"
+    assert sentinel not in files["bin/allplay-updater"], "test build in public package"
     files["bin/allplay-updater"] = Path("mock-updater").read_bytes()
+    assert sentinel in files["bin/allplay-updater"], "expected the isolated koi mock"
     files["SHA256SUMS"] = "".join(digest(b) + "  " + name + "\n" for name, b in files.items()
                                    if name != "SHA256SUMS").encode()
     out = io.BytesIO()
@@ -165,6 +244,9 @@ def main():
     assert not JOURNAL.exists() and (LIVE / "phone-state/paired").read_text() == "keep"
     assert "STATE=ready" in shell("sh /home/allplay-tesla/live/install.sh status")[1]
     print("Delayed recovery waited for idle and restored ready state")
+    snapshot_recovery()
+    observe_recovery(partial=False)
+    observe_recovery(partial=True)
 
 
 if __name__ == "__main__":

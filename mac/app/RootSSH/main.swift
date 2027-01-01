@@ -169,6 +169,8 @@ final class Backend: ObservableObject {
     @Published var srSide = 2          // 路口鸟瞰门限：0 关 / 2 / 3
 
     @Published var apBusy = false
+    @Published var apQuerying = false
+    private var apRequest = UUID()
     @Published var apToken = ""
     @Published var apOperation = "install"
     var apTitle: String {
@@ -1387,6 +1389,7 @@ extension Backend {
 // MARK: - ⑦ AllPlay
 extension Backend {
     func clearAllPlayIdentity() {
+        apRequest = UUID()
         apMfiDir = nil
         apOperation = "install"
         apToken = ""
@@ -1406,7 +1409,10 @@ extension Backend {
     }
 
     func allPlay(_ action: String, message: String, folder: String? = nil) async {
-        guard !apBusy else { return }
+        let query = action == "latest"
+        guard !apBusy, !query || !apQuerying else { return }
+        let request = UUID()
+        apRequest = request
         let operation = action == "install" ? apOperation : action
         var args = action == "install" ? [operation, apToken] : [action]
         apOperation = "install"
@@ -1414,10 +1420,13 @@ extension Backend {
             args += ["--mfi-dir", path]
         }
         apToken = ""
-        apBusy = true
+        if query { apQuerying = true } else { apBusy = true }
         apMsg = message
-        defer { apBusy = false }
+        defer {
+            if query { apQuerying = false } else { apBusy = false }
+        }
         let (code, output) = await pyScript("allplay.py", args)
+        guard request == apRequest else { return }
         guard let result = try? JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any],
               let msg = result["msg"] as? String else {
             apMsg = "无法读取检查结果。请确认应用已完整打包。"
@@ -1472,7 +1481,7 @@ struct AllPlayView: View {
                         HStack(spacing: 10) {
                             Button("刷新最新版本") {
                                 Task { await backend.allPlay("latest", message: "正在查询 GitHub Releases…") }
-                            }
+                            }.disabled(backend.apQuerying)
                             Button("下载并校验") {
                                 Task { await backend.allPlay("verify", message: "正在下载并校验最新完整包…") }
                             }
