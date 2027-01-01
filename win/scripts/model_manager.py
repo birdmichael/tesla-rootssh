@@ -73,8 +73,9 @@ def _ssh_input(cmd, data, timeout=240, *, host_file=None):
     try:
         p = subprocess.run(args, input=data, capture_output=True, timeout=timeout)
         return p.returncode, p.stdout, p.stderr
-    except subprocess.TimeoutExpired:
-        return 124, b"", b"timeout"
+    except subprocess.TimeoutExpired as exc:
+        # Keep package receipts already received before a post-check timeout.
+        return 124, exc.stdout or b"", b"timeout"
     except Exception as exc:
         return 1, b"", str(exc).encode("utf-8", "replace")
 

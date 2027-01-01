@@ -178,7 +178,19 @@ final class Backend: ObservableObject {
     @Published var srSide = 2          // 路口鸟瞰门限：0 关 / 2 / 3
 
     @Published var apBusy = false
+    @Published var apQuerying = false
+    private var apRequest = UUID()
     @Published var apToken = ""
+    @Published var apOperation = "install"
+    var apTitle: String {
+        switch apOperation {
+        case "repair": return "修复同版本"
+        case "repair-reset": return "修复并重置更新模式"
+        case "upgrade-repair": return "修复并升级"
+        case "recover": return "恢复中断安装"
+        default: return "安装 / 更新"
+        }
+    }
     @Published var apMfiDir: String?
     @Published var apMsg = ""
 
@@ -1395,7 +1407,9 @@ extension Backend {
 // MARK: - ⑦ AllPlay
 extension Backend {
     func clearAllPlayIdentity() {
+        apRequest = UUID()
         apMfiDir = nil
+        apOperation = "install"
         apToken = ""
         apMsg = "未选择本地身份文件。检查安装条件时将读取车机已有身份状态。"
     }
@@ -1413,16 +1427,24 @@ extension Backend {
     }
 
     func allPlay(_ action: String, message: String, folder: String? = nil) async {
-        guard !apBusy else { return }
-        var args = action == "install" ? [action, apToken] : [action]
-        if ["mfi", "check", "install"].contains(action), let path = folder ?? apMfiDir {
+        let query = action == "latest"
+        guard !apBusy, !query || !apQuerying else { return }
+        let request = UUID()
+        apRequest = request
+        let operation = action == "install" ? apOperation : action
+        var args = action == "install" ? [operation, apToken] : [action]
+        apOperation = "install"
+        if ["mfi", "check", "install", "repair", "repair-reset", "upgrade-repair"].contains(operation), let path = folder ?? apMfiDir {
             args += ["--mfi-dir", path]
         }
         apToken = ""
-        apBusy = true
+        if query { apQuerying = true } else { apBusy = true }
         apMsg = message
-        defer { apBusy = false }
+        defer {
+            if query { apQuerying = false } else { apBusy = false }
+        }
         let (code, output) = await pyScript("allplay.py", args)
+        guard request == apRequest else { return }
         guard let result = try? JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any],
               let msg = result["msg"] as? String else {
             apMsg = "无法读取检查结果。请确认应用已完整打包。"
@@ -1432,7 +1454,11 @@ extension Backend {
         guard code == 0, result["ok"] as? Bool == true else { return }
         switch action {
         case "mfi": apMfiDir = folder
-        case "check": apToken = result["token"] as? String ?? ""
+        case "check":
+            guard let operation = result["operation"] as? String,
+                  ["install", "repair", "repair-reset", "upgrade-repair", "recover"].contains(operation) else { return }
+            apOperation = operation
+            apToken = result["token"] as? String ?? ""
         case "install": apMfiDir = nil
         default: break
         }
@@ -1468,23 +1494,26 @@ struct AllPlayView: View {
                 } label: { Label("MFi 身份文件（可选）", systemImage: "key.fill") }
                 GroupBox {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text("无需登录 GitHub。下载并校验可在连接车机前完成，也可以直接检查安装条件。")
+                        Text("只读诊断仅需①页 SSH 连通，无需 GitHub 或安装包。检查安装条件需协议 2 正式包、可信车况和空闲证据。")
                             .foregroundStyle(.secondary)
                         HStack(spacing: 10) {
                             Button("刷新最新版本") {
                                 Task { await backend.allPlay("latest", message: "正在查询 GitHub Releases…") }
-                            }
+                            }.disabled(backend.apQuerying)
                             Button("下载并校验") {
                                 Task { await backend.allPlay("verify", message: "正在下载并校验最新完整包…") }
+                            }
+                            Button("只读诊断") {
+                                Task { await backend.allPlay("diagnose", message: "正在读取车机安装标记…") }
                             }
                             Button("检查安装条件") {
                                 Task { await backend.allPlay("check", message: "正在校验安装包并检查车机…") }
                             }
-                            Button("安装 / 更新") {
-                                guard backend.confirmDedicated(title: "确认已安全驻车并安装 AllPlay？",
-                                    text: backend.apMsg + "\n\n将备份已有目录并切换程序文件。安装后不会自动启动服务。",
-                                    okTitle: "确认安装") else { return }
-                                Task { await backend.allPlay("install", message: "正在复核版本、备份并安装…") }
+                            Button(backend.apTitle) {
+                                guard backend.confirmDedicated(title: "确认已安全驻车并执行「\(backend.apTitle)」？",
+                                    text: backend.apMsg + "\n\n本次操作可能立即启动 AllPlay，可能重启中控和蓝牙、屏蔽 OTA，并向 U 盘写入诊断数据。请保持驻车和 SSH 连接，等待健康检查或回滚完成。",
+                                    okTitle: backend.apTitle) else { return }
+                                Task { await backend.allPlay("install", message: "正在复核版本、安装并检查启动状态，请保持驻车…") }
                             }.buttonStyle(.borderedProminent).disabled(backend.apToken.isEmpty)
                             if backend.apBusy { ProgressView().controlSize(.small) }
                         }.disabled(backend.apBusy)
@@ -1494,7 +1523,7 @@ struct AllPlayView: View {
                     }.padding(10)
                 } label: { Label("AllPlay 最新正式版", systemImage: "shippingbox") }
                 Text("安装后如何生效").font(.headline)
-                Text("首次安装写入 /tmp/allplay-tesla，重启后失效。已有受支持的自启安装会更新持久副本，下次按原方式启动时生效。安装包不含 MFi 身份文件。")
+                Text("安装包会更新 /home/allplay-tesla/live 持久副本，从 /tmp 运行并立即启动。保留配对数据和车机更新设置。安装包不含 MFi 身份文件。")
                 Text("上游启动流程可能重启中控和蓝牙、屏蔽 OTA，并向 U 盘写入诊断数据。启动前请阅读项目说明。")
                     .foregroundStyle(.secondary)
                 Link("查看 AllPlay 安装与使用说明", destination: URL(string: "https://github.com/birdmichael/allplay-tesla")!)

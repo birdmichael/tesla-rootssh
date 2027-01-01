@@ -9,6 +9,12 @@ import tarfile
 import tempfile
 import unittest
 from unittest import mock
+
+# Narrow test selections may skip the early discovery module.
+if __package__:
+    from . import test_000_transport_guard
+else:
+    import test_000_transport_guard
 import json
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,15 +28,22 @@ URL = "https://github.com/%s/releases/download/%s/%s" % (ap.REPO, TAG, NAME)
 IDS = {key: str(i) * 40 for i, key in enumerate(ap.LIBS, 1)}
 
 
-def package(extra=None):
+def package(extra=None, omit=(), changes=None):
+    files = dict.fromkeys(ap.FILES - set(omit), b"sample")
+    files[ap.PROFILE + "qtcar.buildids"] = "".join(
+        "ALLPLAY_QTCAR_%s_BUILD_ID=%s\n" % pair for pair in IDS.items()).encode()
+    if "install.sh" in files:
+        files["install.sh"] = (ROOT / "tests/allplay_fixture.sh").read_bytes()
+    files["VERSION"] = (SHA + "\n").encode()
+    files["BUILD"] = b"11\n"
+    files["SHA256SUMS"] = "".join(
+        hashlib.sha256(content).hexdigest() + "  " + name + "\n"
+        for name, content in files.items() if name != "SHA256SUMS").encode()
+    files.update(changes or {})
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w:gz") as tar:
-        for path in sorted(ap.FILES):
+        for path, content in sorted(files.items()):
             item = tarfile.TarInfo("allplay-tesla/" + path)
-            content = b"sample"
-            if path == ap.PROFILE + "qtcar.buildids":
-                content = "".join("ALLPLAY_QTCAR_%s_BUILD_ID=%s\n" % pair
-                                  for pair in IDS.items()).encode()
             item.size = len(content)
             item.mode = 0o755 if path in ap.PROGRAMS else 0o644
             tar.addfile(item, io.BytesIO(content))
@@ -97,6 +110,19 @@ class PackageTests(unittest.TestCase):
         self.assertNotIn("token", result)
         self.assertEqual(self.cache.read_bytes(), data)
 
+    def test_timeout_keeps_switch_and_backup_receipts(self):
+        partial = ("BACKUP=/home/allplay-tesla/backup-1\nINSTALLED=" + SHA + "\n").encode()
+        timeout = subprocess.TimeoutExpired("offline", 1, output=partial)
+        with mock.patch.object(subprocess, "run", side_effect=timeout):
+            with self.assertRaisesRegex(ValueError, "(?s)切换至.*backup-1"):
+                ap.remote("offline", host_file=self.cache, applying=True)
+
+    def test_archive_limits(self):
+        import gzip
+        for data in (b"x" * (ap.LIMIT + 1), gzip.compress(b"x" * (2 * ap.LIMIT + 1))):
+            with self.assertRaises(ValueError):
+                ap.verify(dict(size=len(data), digest="sha256:" + hashlib.sha256(data).hexdigest()), data)
+
     def test_query_shows_artifact_without_download(self):
         item, _ = package()
         with mock.patch.object(ap, "latest", return_value=item), mock.patch.object(ap, "fetch") as download:
@@ -138,6 +164,30 @@ class PackageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "文件或权限"):
                 ap.verify(*package(extra=extra))
 
+    def test_legacy_and_mismatched_release_rejected_before_ssh(self):
+        for opts, reason in [
+            (dict(omit=["install.sh"]), "旧版"),
+            (dict(omit=["bin/allplay-updater"]), "缺少组件"),
+            (dict(changes={"VERSION": b"a" * 40 + b"\n"}), "VERSION"),
+            (dict(changes={"BUILD": b"12\n"}), "BUILD"),
+            (dict(changes={"install.sh": b"changed"}), "SHA256SUMS"),
+        ]:
+            item, data = package(**opts)
+            with mock.patch.object(ap, "latest", return_value=item), \
+                    mock.patch.object(ap, "fetch", side_effect=[checksum(item), data]), \
+                    mock.patch.object(ap, "remote") as remote, self.assertRaisesRegex(ValueError, reason):
+                ap.run("check")
+            remote.assert_not_called()
+
+    def test_latest_does_not_disable_diagnosis_or_replace_its_result(self):
+        swift = (ROOT / "mac/app/RootSSH/main.swift").read_text()
+        windows = (ROOT / "win/PageAllPlay.cs").read_text()
+        self.assertIn("if query { apQuerying = true } else { apBusy = true }", swift)
+        self.assertIn("guard request == apRequest else { return }", swift)
+        self.assertIn("if (query) latest.Enabled = false;", windows)
+        self.assertIn("else identity.Enabled = buttons.Enabled = false;", windows)
+        self.assertIn("panel.IsDisposed || request != requestId", windows)
+
     def test_both_platforms(self):
         self.assertEqual((ROOT / "mac/allplay.py").read_bytes(),
                          (ROOT / "win/scripts/allplay.py").read_bytes())
@@ -145,11 +195,16 @@ class PackageTests(unittest.TestCase):
             self.assertIn("allplay.py", (ROOT / name).read_text())
         for name in ("mac/app/RootSSH/main.swift", "win/PageAllPlay.cs"):
             view = (ROOT / name).read_text()
+            self.assertIn("只读诊断", view)
+            self.assertIn("修复并升级", view)
             self.assertIn("下载并校验", view)
             self.assertIn('"verify"', view)
             self.assertIn("MFi 身份文件", view)
             self.assertIn("清除选择", view)
             self.assertIn("--mfi-dir", view)
+            self.assertIn("立即启动", view)
+            self.assertIn("回滚", view)
+            self.assertNotIn("不会自动启动服务", view)
 
 
 @unittest.skipUnless(Path("/bin/sh").is_file() and shutil.which("sha256sum"), "requires sh and sha256sum")
@@ -159,8 +214,8 @@ class InstallTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.home = self.root / "home"
-        self.dest = self.root / "tmp/allplay-tesla"
-        self.dest.parent.mkdir()
+        self.dest = self.home / "live"
+        (self.root / "tmp").mkdir()
         (self.root / "pid").write_text("42")
         (self.root / "cpu").write_text("model name : Intel(R) Atom(TM)")
         (self.root / "boot").write_text("ab000000-0000-0000-0000-000000000000")
@@ -184,24 +239,33 @@ class InstallTests(unittest.TestCase):
     def local(self, cmd, data, timeout, host_file=None):
         if host_file and not data:
             host_file.write_text("local ssh-ed25519 " + getattr(self, "peer", "c2FtcGxl"))
-        if data and "key_size=0\n" not in cmd:
+        if data:
             self.assertTrue(host_file and host_file.is_file())
-        self.uploads += bool(data)
-        for path, name in [("/proc/cpuinfo", "cpu"), ("/run/service/qtcar/qtcar.pid", "pid"),
+        if data and "expected_old=" not in cmd:
+            self.assertEqual(data, self.data)
+        elif data:
+            self.uploads += 1
+            self.assertGreaterEqual(timeout, 360)
+        for path, name in [("/run/$marker", "run/$marker"), ("/proc/cpuinfo", "cpu"), ("/run/service/qtcar/qtcar.pid", "pid"),
                            ("/proc/$pid/maps", "maps"), ("/proc/sys/kernel/random/boot_id", "boot"),
-                           ("/home/allplay-tesla", "home"), ("/tmp/allplay-tesla", "tmp/allplay-tesla")]:
+                           ("/home/allplay-tesla", "home"), ("/tmp/allplay-tesla", "tmp/allplay-tesla"), ("/tmp/.rootssh-", "tmp/.rootssh-")]:
             cmd = cmd.replace(path, str(self.root / name))
-        cmd = 'uname() { echo x86_64; }; pgrep() { return 1; };\n' + self.fault + cmd
+        cmd = 'export TEST_ROOT="$PWD"; uname() { echo x86_64; };\n' + self.fault + cmd
         p = subprocess.run(["/bin/sh", "-c", cmd], input=data, capture_output=True,
                            cwd=self.root, timeout=timeout)
         out = p.stdout.replace(str(self.home).encode(), b"/home/allplay-tesla")
-        out = out.replace(str(self.dest).encode(), b"/tmp/allplay-tesla")
+        self.assertFalse(list((self.root / "tmp").glob(".rootssh-*")))
         return p.returncode, out, p.stderr
 
     def make_pair(self):
         # Disposable local test certificate; no Apple identity or real credentials.
         from datetime import datetime, timedelta, timezone
-        from cryptography import x509
+        try:
+            from cryptography import x509
+        except ModuleNotFoundError as exc:
+            if exc.name != "cryptography":
+                raise
+            self.skipTest("MFi tests require cryptography")
         from cryptography.hazmat.primitives import hashes, serialization as ser
         from cryptography.hazmat.primitives.asymmetric import ec
         from cryptography.hazmat.primitives.serialization import pkcs7
@@ -284,8 +348,8 @@ class InstallTests(unittest.TestCase):
             (live / "identity" / name).write_bytes(b"old")
         check = ap.run("check", mfi_dir=folder)
         self.assertIn("替换", check["msg"])
-        ap.run("install", check["token"], mfi_dir=folder)
-        backup, = self.home.glob(".allplay.*/previous")
+        ap.run("upgrade-repair", check["token"], mfi_dir=folder)
+        backup = self.home / "previous"
         for name in ("identity.pk8", "certificate.p7b"):
             self.assertTrue((live / "identity" / name).read_bytes() == (folder / name).read_bytes())
             self.assertTrue((backup / "identity" / name).read_bytes() == b"old")
@@ -297,21 +361,21 @@ class InstallTests(unittest.TestCase):
         self.fault = "dd() { return 1; }\n"
         token = ap.run("check", mfi_dir=folder)["token"]
         with self.assertRaisesRegex(ValueError, "MFi 文件传输失败"):
-            ap.run("install", token, mfi_dir=folder)
+            ap.run("upgrade-repair", token, mfi_dir=folder)
         self.assertEqual((live / "identity/keep").read_text(), "data")
-        self.assertFalse(list(self.home.glob(".allplay.*")))
+        self.assertFalse((self.home / "previous").exists())
 
     def test_first_install(self):
         check = ap.run("check")
         self.assertIn("缺少授权", check["msg"])
         self.assertFalse(self.dest.exists())
         result = ap.run("install", check["token"])
-        self.assertIn("尚未启动", result["msg"])
-        self.assertEqual((self.dest / ".rootssh-version").read_text().strip(), SHA)
+        self.assertIn("健康检查通过", result["msg"])
+        self.assertEqual((self.dest / "VERSION").read_text().strip(), SHA)
         self.assertEqual(self.uploads, 1)
         self.assertEqual(ap.latest.call_count, 2)
         self.assertEqual(ap.fetch.call_args_list.count(mock.call(URL, ap.LIMIT)), 1)
-        self.assertFalse(self.home.exists())
+        self.assertEqual(ap.run("check")["operation"], "repair")
 
     def existing(self):
         self.home.mkdir()
@@ -325,24 +389,213 @@ class InstallTests(unittest.TestCase):
             (live / folder / "keep").write_text("data")
         return live
 
+    def test_read_only_diagnosis_without_release_or_identity(self):
+        live = self.existing()
+        (live / ".rootssh-version").write_text(SHA)
+        (self.home / ".transaction").write_text("pending")
+        with mock.patch.object(ap, "read_mfi", side_effect=AssertionError):
+            result = ap.run("diagnose", mfi_dir="ignored")
+        self.assertEqual(set(result), {"msg"})
+        self.assertIn("未完成事务", result["msg"])
+        self.assertIn(SHA[:10], result["msg"])
+        ap.latest.assert_not_called()
+        ap.fetch.assert_not_called()
+        self.assertEqual(ap.model_manager._ssh_input.call_args.args[1], b"")
+        self.assertFalse((self.root / "cache.tar.gz").exists())
+
+    def test_broken_hook_requires_explicit_repair_upgrade(self):
+        live = self.existing()
+        (self.home / "autostart.sh").write_text("broken")
+        (live / "VERSION").write_text("a" * 40)
+        (live / "BUILD").write_text("10")
+        preview = ap.run("check")
+        self.assertEqual(preview["operation"], "upgrade-repair")
+        self.assertIn("修复并升级", preview["msg"])
+        with self.assertRaisesRegex(ValueError, "已变化"):
+            ap.run("install", preview["token"])
+        self.assertEqual(self.uploads, 0)
+        ap.run("upgrade-repair", preview["token"])
+        self.assertEqual((live / "VERSION").read_text().strip(), SHA)
+
     def test_persistent_backup(self):
         live = self.existing()
-        result = ap.run("install", ap.run("check")["token"])
-        backup, = self.home.glob(".allplay.*/previous")
+        result = ap.run("upgrade-repair", ap.run("check")["token"])
+        backup = self.home / "previous"
         self.assertIn("previous", result["msg"])
         self.assertEqual((backup / "bin/allplay-rootd").read_text(), "old")
         self.assertEqual((live / "bin/allplay-rootd").read_text(), "sample")
         for folder in ("phone-state", "identity", "wired-pair"):
             self.assertEqual((live / folder / "keep").read_text(), "data")
-        self.assertFalse(self.dest.exists())
+        self.assertEqual((live / "BUILD").read_text().strip(), "11")
 
-    def test_failed_switch_restores_original(self):
+    def test_shared_lock_version_race_and_rollback(self):
         live = self.existing()
-        self.fault = 'mv() { case "$1" in */allplay-tesla) return 1;; esac; command mv "$@"; }\n'
-        with self.assertRaisesRegex(ValueError, "切换失败"):
-            ap.run("install", ap.run("check")["token"])
-        self.assertEqual((live / "bin/allplay-rootd").read_text(), "old")
-        self.assertFalse((self.home / ".rootssh-allplay.lock").exists())
+        for error in ("车机正在升级", "版本已变化", "启动失败，已回滚", "回滚失败"):
+            (self.root / "error").write_text(error)
+            with self.assertRaisesRegex(ValueError, error):
+                ap.run("upgrade-repair", ap.run("check")["token"])
+            self.assertEqual((live / "bin/allplay-rootd").read_text(), "old")
+
+    def test_auto_update_between_preview_and_install(self):
+        live = self.existing()
+        token = ap.run("check")["token"]
+        (live / "VERSION").write_text(SHA)
+        (live / "BUILD").write_text("11")
+        with self.assertRaisesRegex(ValueError, "已变化"):
+            ap.run("install", token)
+        self.assertEqual(ap.run("check")["operation"], "repair")
+        self.assertEqual(self.uploads, 0)
+        folder = self.make_pair()
+        ap.run("repair", ap.run("check", mfi_dir=folder)["token"], folder)
+        self.assertEqual(self.uploads, 1)
+
+    def test_update_keeps_vehicle_settings(self):
+        self.existing()
+        settings = self.home / ".updates/settings"
+        settings.parent.mkdir()
+        settings.write_text('{"Mode":2}')
+        ap.run("upgrade-repair", ap.run("check")["token"])
+        self.assertEqual(settings.read_text(), '{"Mode":2}')
+
+    def test_newer_or_conflicting_build_blocks_downgrade(self):
+        live = self.existing()
+        (live / "VERSION").write_text("a" * 40)
+        for build in ("11", "12"):
+            (live / "BUILD").write_text(build)
+            with self.assertRaisesRegex(ValueError, "阻止覆盖"):
+                ap.run("check")
+        self.assertEqual(self.uploads, 0)
+
+    def test_busy_unknown_parking_and_same_version_change(self):
+        live = self.existing()
+        (live / "VERSION").write_text(SHA)
+        (live / "BUILD").write_text("11")
+        flags = self.root / "flags"
+        for busy, parked, error in [("yes", "yes", "正在安装"), ("no", "no", "P 挡")]:
+            flags.write_text(f"STATE=pending\nRUNNING=no\nUPDATER=no\nBUSY={busy}\nPARKED={parked}\n")
+            diagnostics = ap.run("check")
+            self.assertNotIn("token", diagnostics)
+            self.assertIn(error, diagnostics["msg"])
+        flags.write_text("STATE=degraded\nRUNNING=yes\nUPDATER=no\nBUSY=no\nPARKED=yes\n")
+        preview = ap.run("check")
+        self.assertIn("更新服务未就绪", preview["msg"])
+        self.assertEqual(preview["operation"], "repair")
+        with self.assertRaisesRegex(ValueError, "变化"):
+            ap.run("install", preview["token"])
+        (self.root / "generation").write_text("b" * 64)
+        with self.assertRaisesRegex(ValueError, "变化"):
+            ap.run("repair", preview["token"])
+        self.assertEqual(self.uploads, 0)
+
+    def test_read_only_motion_and_idle_diagnostics(self):
+        protocol = self.root / "protocol"
+        for motion, idle in (("missing", "yes"), ("invalid", "yes"), ("stale", "yes"), ("fresh", "no")):
+            protocol.write_text(f"PROTOCOL=2\nCHAIN=no\nMOTION={motion}\nIDLE={idle}\n")
+            diagnostic = ap.run("check")
+            self.assertNotIn("token", diagnostic)
+            self.assertIn("空闲心跳" if idle == "no" else "车况源", diagnostic["msg"])
+            with self.assertRaisesRegex(ValueError, "仅诊断"):
+                ap.run("install", "invalid")
+        protocol.write_text("PROTOCOL=1\n")
+        with self.assertRaisesRegex(ValueError, "状态协议"):
+            ap.run("check")
+        self.assertEqual(self.uploads, 0)
+
+    def test_damaged_chain_offers_explicit_repair(self):
+        live = self.existing()
+        (live / "VERSION").write_text(SHA)
+        (live / "BUILD").write_text("11")
+        (live / "install.sh").write_text("broken")
+        (self.root / "protocol").write_text("PROTOCOL=2\nCHAIN=no\nMOTION=fresh\nIDLE=yes\n")
+        preview = ap.run("check")
+        self.assertEqual(preview["operation"], "repair")
+        self.assertIn("需修复", preview["msg"])
+        with self.assertRaisesRegex(ValueError, "(?s)未确认.*备份目录"):
+            ap.run("repair", preview["token"])
+
+    def test_pending_requires_independent_observation_before_token_and_again_before_upload(self):
+        (self.root / "flags").write_text("STATE=pending\nRUNNING=yes\nUPDATER=no\nBUSY=no\nPARKED=yes\n")
+        proof = self.root / "observer"
+        for answer in ("", "no", "unknown"):
+            proof.write_text("RECOVERY_IDLE=" + answer + "\n" if answer else "")
+            result = ap.run("check")
+            self.assertNotIn("token", result)
+            self.assertIn("恢复空闲证据", result["msg"])
+        proof.write_text("RECOVERY_IDLE=yes\n")
+        approved = ap.run("check")
+        self.assertEqual(approved["operation"], "recover")
+        proof.write_text("RECOVERY_IDLE=no\n")
+        with self.assertRaisesRegex(ValueError, "恢复空闲证据"):
+            ap.run("recover", approved["token"])
+        self.assertEqual(self.uploads, 0)
+
+    def test_recovery_receipt_must_match_observed_state(self):
+        (self.root / "flags").write_text("STATE=pending\nRUNNING=no\nUPDATER=no\nBUSY=no\nPARKED=yes\n")
+        (self.root / "restored-health").write_text("ready")
+        with self.assertRaisesRegex(ValueError, "恢复回执"):
+            ap.run("recover", ap.run("check")["token"])
+
+    def test_invalid_mode_requires_explicit_reset_and_confirmed_backup(self):
+        self.existing()
+        (self.root / "invalid-mode").touch()
+        preview = ap.run("check")
+        self.assertEqual(preview["operation"], "repair-reset")
+        self.assertIn("自动更新将关闭", preview["msg"])
+        with self.assertRaisesRegex(ValueError, "已变化"):
+            ap.run("repair", preview["token"])
+        self.assertEqual(self.uploads, 0)
+        msg = ap.run("repair-reset", preview["token"])["msg"]
+        self.assertIn("previous/config", msg)
+        self.assertIn("自动更新已关闭", msg)
+
+    def test_reset_missing_backup_is_not_success(self):
+        self.existing()
+        (self.root / "invalid-mode").touch()
+        (self.root / "missing-receipt").touch()
+        with self.assertRaisesRegex(ValueError, "未确认原配置备份"):
+            ap.run("repair-reset", ap.run("check")["token"])
+
+    def test_degraded_recovery_returns_backup_then_requires_new_confirmation(self):
+        self.existing()
+        (self.root / "flags").write_text("STATE=pending\nRUNNING=no\nUPDATER=no\nBUSY=no\nPARKED=yes\n")
+        (self.root / "invalid-mode").touch()
+        preview = ap.run("check")
+        self.assertEqual(preview["operation"], "recover")
+        result = ap.run("recover", preview["token"])
+        self.assertNotIn("token", result)
+        self.assertIn("仍需修复", result["msg"])
+        self.assertIn("previous", result["msg"])
+        self.assertEqual(ap.run("check")["operation"], "repair-reset")
+
+    def test_recover_separately(self):
+        (self.root / "flags").write_text("STATE=pending\nRUNNING=no\nUPDATER=no\nBUSY=no\nPARKED=yes\n")
+        preview = ap.run("check")
+        self.assertEqual(preview["operation"], "recover")
+        (self.root / "protocol").write_text("PROTOCOL=2\nCHAIN=no\nMOTION=fresh\nIDLE=no\n")
+        with self.assertRaisesRegex(ValueError, "空闲"):
+            ap.run("recover", preview["token"])
+        self.assertEqual(self.uploads, 0)
+        (self.root / "protocol").unlink()
+        self.assertIn("当前未安装", ap.run("recover", ap.run("check")["token"])["msg"])
+
+    def test_service_clears_previous_failure_without_second_apply(self):
+        (self.root / "fail-once").touch()
+        ap.run("install", ap.run("check")["token"])
+        self.assertEqual(self.uploads, 1)
+        self.assertFalse((self.root / "fail-once").exists())
+
+    def test_post_install_status_required(self):
+        self.existing()
+        (self.root / "wrong").touch()
+        with self.assertRaisesRegex(ValueError, "(?s)未确认.*切换至.*previous"):
+            ap.run("upgrade-repair", ap.run("check")["token"])
+
+    def test_migrate_temporary_install(self):
+        self.existing().rename(self.root / "tmp/allplay-tesla")
+        preview = ap.run("check")
+        self.assertIn("迁移临时安装", preview["msg"])
+        ap.run("upgrade-repair", preview["token"])
+        self.assertEqual((self.dest / "wired-pair/keep").read_text(), "data")
 
     def test_refuse_changed_boot(self):
         token = ap.run("check")["token"]
@@ -353,17 +606,13 @@ class InstallTests(unittest.TestCase):
 
     def test_new_build_requires_confirmation(self):
         token = ap.run("check")["token"]
-        with mock.patch.object(ap, "latest", return_value=dict(self.item, tag="atom-12-rebuilt")):
+        with mock.patch.object(ap, "latest", return_value=dict(self.item, id=99)):
             with self.assertRaisesRegex(ValueError, "已变化"):
                 ap.run("install", token)
         self.assertEqual(self.uploads, 0)
 
-    def test_refuse_unknown_layout_and_running_tmp(self):
-        self.fault = "pgrep() { return 0; }\n"
-        with self.assertRaisesRegex(ValueError, "正在使用"):
-            ap.run("check")
-        self.existing()
-        (self.home / "autostart.sh").write_text("# /home/allplay-tesla/live\necho alive")
+    def test_refuse_unknown_layout(self):
+        (self.existing() / "restart_media.sh").unlink()
         with self.assertRaisesRegex(ValueError, "布局不受支持"):
             ap.run("check")
 
@@ -375,11 +624,11 @@ class InstallTests(unittest.TestCase):
 
     def test_remote_checksum_failure_keeps_live(self):
         live = self.existing()
-        self.fault = "sha256sum() { echo bad; }\n"
+        self.fault = 'sha256sum() { case "$1" in *.tgz) echo bad;; *) command sha256sum "$1";; esac; }\n'
         with self.assertRaisesRegex(ValueError, "车机端安装包校验失败"):
             ap.run("install", ap.run("check")["token"])
         self.assertEqual((live / "bin/allplay-rootd").read_text(), "old")
-        self.assertFalse(list(self.home.glob(".allplay.*")))
+        self.assertFalse((self.home / "previous").exists())
 
     def test_incompatible_library_and_cpu(self):
         (self.root / "libQtCore.so.1").write_bytes(b"wrong")

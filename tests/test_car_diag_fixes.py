@@ -21,6 +21,12 @@ import tempfile
 import unittest
 from unittest import mock
 
+# Narrow test selections may skip the early discovery module.
+if __package__:
+    from . import test_000_transport_guard
+else:
+    import test_000_transport_guard
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAC_DIR = os.path.join(ROOT, "mac")
 WIN_SCRIPTS = os.path.join(ROOT, "win", "scripts")
@@ -618,6 +624,7 @@ done
         with mock.patch.object(eap_mod, "tunnel_up", return_value=True), \
                 mock.patch.object(eap_mod, "ssh_ok", side_effect=fake_ssh_ok), \
                 mock.patch.object(eap_mod, "_amd30012_prepare", return_value=(False, "OTHER")), \
+                mock.patch("trs_state.set_flag", return_value=True), \
                 mock.patch.object(eap_mod, "_install_autostart_hook", return_value=(True, "already")), \
                 mock.patch.object(car_patch, "status", return_value=guard):
             res = eap_mod.apply(do_autostart=True)

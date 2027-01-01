@@ -27,6 +27,7 @@ import mcu_mod  # noqa: E402
 import car_patch  # noqa: E402
 import sr_enhance  # noqa: E402
 import eap_mod  # noqa: E402
+import boot_restore  # noqa: E402
 import trs_state  # noqa: E402
 
 STEP_TIMEOUT_MS = None
@@ -51,7 +52,7 @@ def _detect_custom():
     """探测车机上已安装的自定义组件。只读，不动任何东西。"""
     cmd = (
         "if [ -f /home/tailscale-kit/bin/tailscaled ]; then echo TAILSCALE=1; else echo TAILSCALE=0; fi; "
-        "if [ -f /home/allplay-tesla/autostart.sh ]; then echo ALLPLAY=1; else echo ALLPLAY=0; fi; "
+        "if [ -s /home/allplay-tesla/.epoch ] || [ -s /home/allplay-tesla/.transaction ] || [ -s /home/allplay-tesla/.bootstrap/prepared ] || [ -f /home/allplay-tesla/autostart.sh ]; then echo ALLPLAY=1; else echo ALLPLAY=0; fi; "
         "if [ -f /home/thirdparty/apviz-models/bin/apviz-modelsd ]; then echo MODEL=1; else echo MODEL=0; fi"
     )
     ok, out, _err = mcu_mod.ssh_ok(cmd, timeout=15)
@@ -276,39 +277,28 @@ exit 1
 
 
 def _restore_allplay():
-    cmd = r'''
-AP=/home/allplay-tesla/autostart.sh
-if [ ! -f "$AP" ]; then echo AP_MISSING; exit 2; fi
-alive() {
-  pgrep -x allplay-rootd >/dev/null 2>&1 && pgrep -x carplay-supervi >/dev/null 2>&1
-}
-if alive; then echo AP_ALREADY; exit 0; fi
-if [ -w /sys/kernel/security/xpin/enforce ]; then
-  echo 0 > /sys/kernel/security/xpin/enforce 2>/dev/null || true
-fi
-if [ -d /sys/fs/cgroup/memory/apps ]; then
-  echo $$ > /sys/fs/cgroup/memory/apps/cgroup.procs 2>/dev/null || true
-fi
-if [ -d /sys/fs/cgroup/cpuset/low_prio_ui ]; then
-  echo $$ > /sys/fs/cgroup/cpuset/low_prio_ui/cgroup.procs 2>/dev/null || true
-fi
-setsid /bin/sh "$AP" >> /home/allplay-tesla/autostart.log 2>&1 </dev/null &
-i=0
-while [ "$i" -lt 60 ]; do
-  if alive; then echo AP_OK; exit 0; fi
-  sleep 1
-  i=$((i+1))
-done
-echo AP_TIMEOUT
-exit 1
-'''
-    rc, out, err = mcu_mod.ssh(cmd, timeout=80)
-    ok = rc == 0 and ("AP_OK" in (out or "") or "AP_ALREADY" in (out or ""))
+    rc, out, err = mcu_mod.ssh(boot_restore.ALLPLAY_RESUME, timeout=540)
+    receipt = (out or "").strip().splitlines()[-1:]
+    ok = rc == 0 and receipt in (["AP_OK"], ["AP_LEGACY_OK"])
     detail = _tail(out, err)
-    if ok and "AP_ALREADY" in (out or ""):
-        msg = "AllPlay 已在运行"
+    if rc == 0 and receipt == ["AP_ROLLED_BACK_EMPTY"]:
+        ok = True
+        msg = "AllPlay 首次安装已回滚，当前未安装。"
+    elif "RESTORED_HEALTH=degraded" in (out or "").splitlines():
+        ok = False
+        backup = next((line[7:] for line in out.splitlines() if line.startswith("BACKUP=")), "")
+        msg = "AllPlay 中断事务已结束，仍需在⑦页确认修复。"
+        if backup:
+            msg += "请保留备份 " + backup
+    elif "AP_DAMAGED" in (out or ""):
+        msg = "AllPlay 启动链损坏，请在⑦页检查并确认修复。"
     elif ok:
-        msg = "AllPlay 已启动"
+        msg = ("旧版 AllPlay 已启动，已确认运行进程与服务套接字" if receipt == ["AP_LEGACY_OK"]
+               else "AllPlay 已启动，运行和更新服务均正常")
+    elif any(code in (out or "") for code in ("AP_NOT_READY", "AP_BOOT_FAILED", "AP_PENDING", "AP_STATUS_ERROR")):
+        msg = "AllPlay 启动或状态核验未完成，请在⑦页检查车况、启动链和恢复状态。" + detail
+    elif "AP_LEGACY_UNVERIFIED" in (out or ""):
+        msg = "旧版 AllPlay 进程存在，无法确认服务健康，请在⑦页检查安装。"
     else:
         msg = "AllPlay 恢复失败（可能仍在等待 QtCar 显示就绪，请稍后重试）：" + detail
     return {"ok": ok, "msg": msg, "steps": [{"step": "恢复 AllPlay", "ok": ok, "detail": detail}]}
@@ -566,7 +556,9 @@ def restore():
         if r.get("qtcar_restarted"):
             model_restarted = True
     if custom.get("allplay"):
-        run_step("自定义 AllPlay", _restore_allplay)
+        result = run_step("自定义 AllPlay", _restore_allplay)
+        if not result["ok"]:
+            warnings.append(result["msg"])
     # 模型注册（register.sh）会重启 QtCar：重启后标志文件/开关与全屏展开状态可能被清掉，补跑一次刷新
     if model_restarted and post_needed:
         run_step("刷新摄像头标志/开关（模型注册重启 QtCar 后）",

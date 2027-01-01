@@ -559,7 +559,7 @@ internal static class PageMcu
         bRestoreStat.Click += async (s, e) => await RunRestore("--status", "正在读取已安装记录…");
         bRestore.Click += async (s, e) =>
         {
-            await RunRestore("--restore", "正在按记录重放已装补丁并恢复自定义组件（全屏模型可能需约 1 分钟）…", 600000);
+            await RunRestore("--restore", "正在按记录重放已装补丁并恢复自定义组件（全屏模型可能需约 1 分钟）…", 1200000);
             await RunA("--status", "刷新状态…");
             await RefreshCg(true);
             await RefreshSr(true);

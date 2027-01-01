@@ -32,14 +32,15 @@ internal static class PageAllPlay
         Add(identity);
         Add(Ui.Sub1("选择含有授权 identity.pk8 和 certificate.p7b 的文件夹。仅在确认安装后传至车机。"));
         Add(Ui.Group("AllPlay 最新正式版"));
-        Add(Ui.Sub1("无需登录 GitHub。下载并校验可在连接车机前完成，也可以直接检查安装条件。"));
+        Add(Ui.Sub1("只读诊断仅需①页 SSH 连通，无需 GitHub 或安装包。检查安装条件需协议 2 正式包、可信车况和空闲证据。"));
         var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
         var latest = Ui.Btn("刷新最新版本", 130);
         var verify = Ui.Btn("下载并校验", 130);
+        var diagnose = Ui.Btn("只读诊断", 110);
         var check = Ui.Btn("检查安装条件", 150);
         var install = Ui.Primary("安装 / 更新", 150);
         install.Enabled = false;
-        buttons.Controls.AddRange([latest, verify, check, install]);
+        buttons.Controls.AddRange([latest, verify, diagnose, check, install]);
         Add(buttons);
         var output = new TextBox
         {
@@ -49,7 +50,7 @@ internal static class PageAllPlay
         };
         Add(output);
         Add(Ui.Group("安装后如何生效"));
-        Add(Ui.Text("首次安装写入 /tmp/allplay-tesla，重启后失效。已有受支持的自启安装会更新持久副本，下次按原方式启动时生效。安装包不含 MFi 身份文件。"));
+        Add(Ui.Text("安装包会更新 /home/allplay-tesla/live 持久副本，从 /tmp 运行并立即启动。保留配对数据和车机更新设置。安装包不含 MFi 身份文件。"));
         Add(Ui.Sub1("上游启动流程可能重启中控和蓝牙、屏蔽 OTA，并向 U 盘写入诊断数据。启动前请阅读项目说明。"));
         var docs = new LinkLabel { AutoSize = true, LinkColor = Ui.Accent, Text = "查看 AllPlay 安装与使用说明" };
         docs.LinkClicked += (_, _) =>
@@ -60,11 +61,16 @@ internal static class PageAllPlay
         };
         Add(docs);
 
+        int requestId = 0;
         string token = "";
+        string operation = "install";
         string? mfiDir = null;
         void SelectIdentity(string? folder)
         {
+            requestId++;
             mfiDir = folder;
+            operation = "install";
+            install.Text = "安装 / 更新";
             token = "";
             install.Enabled = false;
             clear.Visible = folder != null;
@@ -74,15 +80,23 @@ internal static class PageAllPlay
         SelectIdentity(null);
         async Task Run(string action, string message, string? folder = null)
         {
-            var args = action == "install" ? $"install {token}" : action;
-            if (action is "mfi" or "check" or "install" && (folder ?? mfiDir) is string path)
+            bool query = action == "latest";
+            int request = ++requestId;
+            var verb = action == "install" ? operation : action;
+            var args = action == "install" ? $"{verb} {token}" : action;
+            operation = "install";
+            install.Text = "安装 / 更新";
+            if ((verb is "mfi" or "check" or "install" or "repair" or "repair-reset" or "upgrade-repair") && (folder ?? mfiDir) is string path)
                 args += $" --mfi-dir \"{Path.Combine(path, ".")}\"";
             token = "";
-            identity.Enabled = buttons.Enabled = install.Enabled = false;
+            install.Enabled = false;
+            if (query) latest.Enabled = false;
+            else identity.Enabled = buttons.Enabled = false;
             output.Text = message;
             try
             {
-                var (code, text) = await Task.Run(() => Backend.RunPython("allplay.py", args, 480000));
+                var (code, text) = await Task.Run(() => Backend.RunPython("allplay.py", args, 1080000));
+                if (panel.IsDisposed || request != requestId) return;
                 using var doc = JsonDocument.Parse(text);
                 var result = doc.RootElement;
                 output.Text = result.GetProperty("msg").GetString()?.ReplaceLineEndings();
@@ -90,8 +104,16 @@ internal static class PageAllPlay
                 if (action == "mfi") SelectIdentity(folder);
                 if (action == "install") SelectIdentity(null);
                 if (action == "check" && result.TryGetProperty("token", out var t) && t.GetString() is string value
-                    && Regex.IsMatch(value, "^[a-f0-9]{64}$"))
+                    && Regex.IsMatch(value, "^[a-f0-9]{64}$")
+                    && result.TryGetProperty("operation", out var op) && op.GetString() is string name
+                    && (name is "install" or "repair" or "repair-reset" or "upgrade-repair" or "recover"))
+                {
                     token = value;
+                    operation = name;
+                    install.Text = name switch {
+                        "repair-reset" => "修复并重置更新模式", "repair" => "修复同版本", "upgrade-repair" => "修复并升级", "recover" => "恢复中断安装", _ => "安装 / 更新"
+                    };
+                }
             }
             catch (JsonException)
             {
@@ -99,8 +121,12 @@ internal static class PageAllPlay
             }
             finally
             {
-                identity.Enabled = buttons.Enabled = true;
-                install.Enabled = token.Length > 0;
+                if (!panel.IsDisposed && query) latest.Enabled = true;
+                if (!panel.IsDisposed && !query)
+                {
+                    identity.Enabled = buttons.Enabled = true;
+                    install.Enabled = token.Length > 0;
+                }
             }
         }
         choose.Click += async (_, _) =>
@@ -122,7 +148,7 @@ internal static class PageAllPlay
         bool queried = false;
         async void QueryOnFirstShow(object? sender, EventArgs e)
         {
-            if (!panel.Visible || queried || !panel.IsHandleCreated) return;
+            if (!panel.Visible || queried || !panel.IsHandleCreated || !buttons.Enabled) return;
             queried = true;
             await Run("latest", "正在查询 GitHub Releases…");
         }
@@ -130,13 +156,14 @@ internal static class PageAllPlay
         panel.VisibleChanged += QueryOnFirstShow;
         latest.Click += async (_, _) => await Run("latest", "正在查询 GitHub Releases…");
         verify.Click += async (_, _) => await Run("verify", "正在下载并校验最新完整包…");
+        diagnose.Click += async (_, _) => await Run("diagnose", "正在读取车机安装标记…");
         check.Click += async (_, _) => await Run("check", "正在校验安装包并检查车机…");
         install.Click += async (_, _) =>
         {
-            if (MessageBox.Show(output.Text + "\n\n将备份已有目录并切换程序文件。安装后不会自动启动服务。",
-                "确认已安全驻车并安装 AllPlay？", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+            if (MessageBox.Show(output.Text + "\n\n本次操作可能立即启动 AllPlay，可能重启中控和蓝牙、屏蔽 OTA，并向 U 盘写入诊断数据。请保持驻车和 SSH 连接，等待健康检查或回滚完成。",
+                $"确认已安全驻车并执行「{install.Text}」？", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2) == DialogResult.Yes)
-                await Run("install", "正在复核版本、备份并安装…");
+                await Run("install", "正在复核版本、安装并检查启动状态，请保持驻车…");
         };
         return panel;
     }

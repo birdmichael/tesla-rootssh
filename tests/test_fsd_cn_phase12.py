@@ -12,6 +12,12 @@ import tempfile
 import unittest
 from unittest import mock
 
+# Narrow test selections may skip the early discovery module.
+if __package__:
+    from . import test_000_transport_guard
+else:
+    import test_000_transport_guard
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAC_DIR = os.path.join(ROOT, "mac")
 WIN_DIR = os.path.join(ROOT, "win", "scripts")
@@ -24,6 +30,25 @@ import tesla_groups  # noqa: E402
 import mcu_mod  # noqa: E402
 import car_config  # noqa: E402
 import qtcarserver  # noqa: E402
+
+
+_MODULE_PATCHES = []
+
+
+def setUpModule():
+    layout = mock.patch.object(car_patch, "_load_layout", return_value={})
+    layout.start()
+    _MODULE_PATCHES.append(layout)
+    # car_patch.ssh_ok mocks do not intercept these direct mcu_mod calls.
+    for name in ("legacy_cleanup", "sync_copies", "record_copy_meta"):
+        patch = mock.patch.object(mcu_mod, name, return_value={"ok": True})
+        patch.start()
+        _MODULE_PATCHES.append(patch)
+
+
+def tearDownModule():
+    while _MODULE_PATCHES:
+        _MODULE_PATCHES.pop().stop()
 
 
 def _sym_lay():
@@ -488,6 +513,7 @@ class TestPhase1LocateAndConfig(unittest.TestCase):
     def test_car_config_dump_offline_does_not_mark_missing(self):
         catalog = [{"key": "K1", "kind": "Bool", "module": "M", "desc": "d", "default": "false"}]
         with mock.patch.object(car_config, "load_catalog", return_value=catalog), \
+                mock.patch.object(car_config, "read_live", return_value=(None, "offline")), \
                 mock.patch.object(car_config, "tunnel_up", return_value=False), \
                 mock.patch.object(car_config, "load_initial", return_value={}):
             d = car_config.dump()

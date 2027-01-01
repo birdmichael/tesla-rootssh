@@ -1378,7 +1378,7 @@ class TestUiAndParity(unittest.TestCase):
             cs = f.read()
         self.assertIn('TryGetProperty("custom"', cs)
         self.assertIn("Tailscale", cs)
-        self.assertIn("600000", cs)
+        self.assertIn("1200000", cs)
         self.assertIn("恢复自定义组件", cs)
         self.assertNotIn("PageModelManager.RefreshHook", cs)
         self.assertIn("补丁副本保留在 /home/tesla/car-menu", cs)
